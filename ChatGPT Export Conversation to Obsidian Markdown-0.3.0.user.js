@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.1
+// @version      0.3.2
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -23,8 +23,9 @@
     autoScrollStableRounds: 5,
     maxAutoScrollRounds: 160,
     filenameMaxLen: 120,
-    apiRetryCount: 2,
+    apiRetryCount: 1,
     apiRetryDelayMs: 900,
+    apiTimeoutMs: 12000,
     debug: false,
   };
 
@@ -434,9 +435,83 @@
     return normalizeText(compact.join('\n'));
   }
 
+  function shouldIncludeConversationMessage(message) {
+    if (!message) return false;
+
+    const role = message?.author?.role;
+    if (role !== 'user' && role !== 'assistant') {
+      return false;
+    }
+
+    const status = message?.status || '';
+    if (
+      status &&
+      status !== 'finished_successfully' &&
+      status !== 'finished'
+    ) {
+      return false;
+    }
+
+    const metadata = message.metadata || {};
+    if (
+      metadata.is_visually_hidden_from_conversation ||
+      metadata.is_hidden ||
+      metadata.hidden
+    ) {
+      return false;
+    }
+
+    return true;
+  }
+
+  function messageRowsFromMapping(mapping) {
+    const rows = [];
+
+    for (const [id, node] of Object.entries(mapping || {})) {
+      const message = node?.message;
+      if (!shouldIncludeConversationMessage(message)) continue;
+
+      const content = extractApiMessageContent(message);
+      if (!content) continue;
+
+      rows.push({
+        id,
+        role: message.author.role,
+        content,
+        createTime: Number(message.create_time || 0),
+      });
+    }
+
+    return rows;
+  }
+
+  function normalizeMessageSequence(messages) {
+    const out = [];
+
+    for (const m of messages || []) {
+      if (!m?.content) continue;
+      const content = normalizeText(m.content);
+      if (!content) continue;
+
+      const last = out[out.length - 1];
+      if (last && last.role === m.role) {
+        last.content = normalizeText(`${last.content}\n\n${content}`);
+      } else {
+        out.push({ role: m.role, content });
+      }
+    }
+
+    return out;
+  }
+
   function parseMessagesFromConversationPayload(payload) {
     const mapping = payload?.mapping;
     if (!mapping || typeof mapping !== 'object') return [];
+
+    const allRows = messageRowsFromMapping(mapping);
+    if (!allRows.length) return [];
+
+    const byId = new Map(allRows.map(row => [row.id, row]));
 
     const orderedIds = [];
     const chainSeen = new Set();
@@ -451,41 +526,36 @@
 
     orderedIds.reverse();
 
-    if (!orderedIds.length) {
-      // Fallback for unexpected payloads: stable order by create_time.
-      const allNodes = Object.keys(mapping).map(id => ({
-        id,
-        t: Number(mapping[id]?.message?.create_time || 0),
-      }));
-      allNodes.sort((a, b) => a.t - b.t);
-      for (const row of allNodes) orderedIds.push(row.id);
-    }
-    const messages = [];
+    const chainRows = orderedIds.map(id => byId.get(id)).filter(Boolean);
+    const sortedRows = allRows
+      .slice()
+      .sort((a, b) => {
+        const dt = a.createTime - b.createTime;
+        if (dt) return dt;
+        return String(a.id).localeCompare(String(b.id));
+      });
 
-    for (const id of orderedIds) {
-      const message = mapping[id]?.message;
-      if (!message) continue;
+    const chainUserCount = chainRows.filter(row => row.role === 'user').length;
+    const sortedUserCount = sortedRows.filter(row => row.role === 'user').length;
 
-      const role = message?.author?.role;
-      const status = message?.status || '';
-      if (role !== 'user' && role !== 'assistant') {
-        continue;
-      }
-      if (
-        status &&
-        status !== 'finished_successfully' &&
-        status !== 'finished'
-      ) {
-        continue;
-      }
+    // ChatGPT sometimes returns a mapping that still contains older nodes while
+    // current_node parent links only cover the visible tail of a very long chat.
+    // In that case, following current_node loses the beginning of the session.
+    // Prefer the selected branch when it looks complete; otherwise use the
+    // create_time order so exported long sessions do not silently start midway.
+    const chainLooksIncomplete =
+      !chainRows.length ||
+      chainUserCount < sortedUserCount ||
+      (
+        sortedRows.length - chainRows.length >= 4 &&
+        chainRows.length < sortedRows.length * 0.8
+      );
 
-      const content = extractApiMessageContent(message);
-      if (!content) continue;
-
-      messages.push({ role, content });
-    }
-
-    return dedupeMessages(messages);
+    const rows = chainLooksIncomplete ? sortedRows : chainRows;
+    return normalizeMessageSequence(dedupeMessages(rows.map(row => ({
+      role: row.role,
+      content: row.content,
+    }))));
   }
 
   async function fetchConversationMessagesFromApi(conversationId) {
@@ -495,13 +565,16 @@
     for (let attempt = 0; attempt <= CONFIG.apiRetryCount; attempt++) {
       try {
         const url = `/backend-api/conversation/${encodeURIComponent(conversationId)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), CONFIG.apiTimeoutMs);
         const res = await fetch(url, {
           method: 'GET',
           credentials: 'include',
+          signal: controller.signal,
           headers: {
             accept: 'application/json',
           },
-        });
+        }).finally(() => clearTimeout(timeoutId));
 
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -832,7 +905,7 @@
 
     return safe
       .split('\n')
-      .map(line => `> ${line}`)
+      .map(line => line ? `> ${line}` : '>')
       .join('\n');
   }
 
@@ -844,7 +917,10 @@
     lines.push(`- Export time: ${new Date().toLocaleString()}`);
     lines.push('');
 
-    for (const msg of messages) {
+    const normalizedMessages = normalizeMessageSequence(dedupeMessages(messages))
+      .filter(m => m.content && m.content.trim());
+
+    for (const msg of normalizedMessages) {
       const type = msg.role === 'user' ? 'question' : 'note';
       const label = msg.role === 'user' ? 'User' : 'ChatGPT';
 
@@ -885,7 +961,7 @@
   /******************************************************************
    * Main export
    ******************************************************************/
-  async function exportConversation(setStatus) {
+  async function collectExportMarkdown(setStatus = () => {}) {
     setStatus('Reading conversation data (API mode)...');
     const conversationId = getConversationIdFromUrl();
     let nonEmpty = [];
@@ -929,15 +1005,36 @@
     const safeName = sanitizeFilename(title);
     const filename = safeName + '.md';
 
-    setStatus('Downloading...');
-    downloadText(filename, markdown);
+    return {
+      title,
+      filename,
+      markdown,
+      messageCount: nonEmpty.length,
+      canvasDocumentCount: canvasDocs.length,
+    };
+  }
 
-    if (canvasDocs.length) {
-      setStatus(`Done: ${filename}\nCanvas documents exported: ${canvasDocs.length}`);
+  async function exportConversation(setStatus) {
+    const result = await collectExportMarkdown(setStatus);
+
+    setStatus('Downloading...');
+    downloadText(result.filename, result.markdown);
+
+    if (result.canvasDocumentCount) {
+      setStatus(`Done: ${result.filename}\nCanvas documents exported: ${result.canvasDocumentCount}`);
     } else {
-      setStatus(`Done: ${filename}\nNo visible canvas document detected.`);
+      setStatus(`Done: ${result.filename}\nNo visible canvas document detected.`);
     }
   }
+
+  window.ChatGPTObsidianExporter = {
+    parseMessagesFromConversationPayload,
+    buildMarkdownFromMessages: (messages, title = 'ChatGPT Conversation', canvasDocs = []) =>
+      buildMarkdown(messages, title, canvasDocs),
+    collectExportMarkdown,
+    normalizeMessageSequence,
+    exportConversation,
+  };
 
   /******************************************************************
    * UI

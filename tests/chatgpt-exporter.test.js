@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const repoRoot = path.resolve(__dirname, '..');
+const scriptPath = path.join(repoRoot, 'ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js');
+const source = fs.readFileSync(scriptPath, 'utf8');
+
+function makeElementStub() {
+  return {
+    style: {},
+    appendChild() {},
+    addEventListener() {},
+    remove() {},
+    click() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+}
+
+const documentStub = {
+  readyState: 'loading',
+  title: 'ChatGPT',
+  body: makeElementStub(),
+  documentElement: makeElementStub(),
+  scrollingElement: makeElementStub(),
+  addEventListener() {},
+  createElement() { return makeElementStub(); },
+  getElementById() { return null; },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+};
+
+const context = {
+  console,
+  setTimeout() {},
+  clearTimeout() {},
+  Blob: function Blob() {},
+  URL: { createObjectURL() { return 'blob:test'; }, revokeObjectURL() {} },
+  Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+  window: { addEventListener() {}, dispatchEvent() {}, getComputedStyle() { return {}; } },
+  document: documentStub,
+  location: { pathname: '/c/test-conversation', href: 'https://chatgpt.com/c/test-conversation' },
+  Event: function Event() {},
+};
+context.window.window = context.window;
+context.window.document = documentStub;
+context.window.location = context.location;
+context.window.Node = context.Node;
+context.window.Event = context.Event;
+context.window.URL = context.URL;
+context.window.Blob = context.Blob;
+context.window.setTimeout = context.setTimeout;
+context.window.clearTimeout = context.clearTimeout;
+context.globalThis = context.window;
+vm.createContext(context);
+vm.runInContext(source, context, { filename: scriptPath });
+
+const core = context.window.ChatGPTObsidianExporter;
+assert(core, 'userscript should expose window.ChatGPTObsidianExporter for regression tests and manual verification');
+assert.strictEqual(typeof core.parseMessagesFromConversationPayload, 'function');
+assert.strictEqual(typeof core.buildMarkdownFromMessages, 'function');
+assert.strictEqual(typeof core.collectExportMarkdown, 'function');
+
+function msg(id, role, content, create_time, parent) {
+  return [id, {
+    parent,
+    message: {
+      id,
+      author: { role },
+      create_time,
+      status: 'finished_successfully',
+      content: { parts: [content] },
+      metadata: {},
+    }
+  }];
+}
+
+(function fallsBackToSortedMappingWhenCurrentChainIsIncomplete() {
+  const payload = {
+    current_node: 'a2',
+    mapping: Object.fromEntries([
+      msg('u1', 'user', 'first user prompt', 1, null),
+      msg('a1', 'assistant', 'first assistant answer', 2, 'u1'),
+      // Simulate a long-chat/partial-chain condition: current branch parent links
+      // are available only for the tail, but the payload still contains older nodes.
+      msg('u2', 'user', 'second user prompt', 3, null),
+      msg('a2', 'assistant', 'second assistant answer', 4, 'u2'),
+    ]),
+  };
+
+  const messages = JSON.parse(JSON.stringify(core.parseMessagesFromConversationPayload(payload)));
+  assert.deepStrictEqual(messages.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.deepStrictEqual(messages.map(m => m.content), [
+    'first user prompt',
+    'first assistant answer',
+    'second user prompt',
+    'second assistant answer',
+  ]);
+})();
+
+(function mergesAdjacentSameRoleMessagesBeforeRenderingCallouts() {
+  const markdown = core.buildMarkdownFromMessages([
+    { role: 'user', content: 'Question' },
+    { role: 'assistant', content: 'Short assistant preface.' },
+    { role: 'assistant', content: 'Long assistant answer.\n\n## Heading in answer\n\nTail paragraph.' },
+  ], 'Test Chat');
+
+  const assistantCallouts = (markdown.match(/^> \[!note\]\+ ChatGPT/gm) || []).length;
+  assert.strictEqual(assistantCallouts, 1, markdown);
+  assert(markdown.includes('> Short assistant preface.\n>\n> Long assistant answer.'), markdown);
+  assert(markdown.includes('> ## Heading in answer'), markdown);
+  assert(!markdown.split('\n').some(line => line.trim() && !line.startsWith('>') && !line.startsWith('# ') && !line.startsWith('- Export')), markdown);
+})();
+
+console.log('chatgpt-exporter regression tests passed');
