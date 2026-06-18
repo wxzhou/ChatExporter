@@ -66,6 +66,7 @@ assert.strictEqual(typeof core.parseMessagesFromConversationPayload, 'function')
 assert.strictEqual(typeof core.buildMarkdownFromMessages, 'function');
 assert.strictEqual(typeof core.collectExportMarkdown, 'function');
 assert.strictEqual(typeof core.isPlausiblyCompleteMessageSequence, 'function');
+assert.strictEqual(typeof core.mergeMessageSnapshots, 'function');
 
 function msg(id, role, content, create_time, parent) {
   return [id, {
@@ -154,6 +155,29 @@ function msg(id, role, content, create_time, parent) {
   const source = fs.readFileSync(scriptPath, 'utf8');
   assert(source.includes('await autoLoadFullConversation(setStatus, { restoreView: false });'));
   assert(source.includes('Parsing from the loaded top of the conversation'));
+})();
+
+
+(function mergesVirtualizedDomSnapshotsWithOverlap() {
+  let acc = [];
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'user', content: 'u1' },
+    { role: 'assistant', content: 'a1' },
+  ]);
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'u2' },
+    { role: 'assistant', content: 'a2' },
+  ]);
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'assistant', content: 'a2' },
+    { role: 'user', content: 'u3' },
+    { role: 'assistant', content: 'a3' },
+  ]);
+  const plain = JSON.parse(JSON.stringify(acc));
+  assert.deepStrictEqual(plain.map(m => m.role + ':' + m.content), [
+    'user:u1', 'assistant:a1', 'user:u2', 'assistant:a2', 'user:u3', 'assistant:a3'
+  ]);
 })();
 
 console.log('chatgpt-exporter regression tests passed');

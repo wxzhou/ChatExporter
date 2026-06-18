@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.6
+// @version      0.3.7
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -411,6 +411,70 @@
     }
   }
 
+  function scrollAllConversationSurfaces(delta) {
+    const changed = [];
+    const candidates = [
+      getScrollableContainer(),
+      document.scrollingElement,
+      document.documentElement,
+      document.body,
+      ...Array.from(document.querySelectorAll('main, [role="main"], [class*="scroll"], [class*="overflow"], div')),
+    ].filter(Boolean);
+
+    for (const el of Array.from(new Set(candidates))) {
+      try {
+        const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+        if (maxTop < 80) continue;
+        const before = el.scrollTop || 0;
+        const after = Math.max(0, Math.min(maxTop, before + delta));
+        if (Math.abs(after - before) < 2) continue;
+        el.scrollTop = after;
+        el.dispatchEvent(new Event('scroll', { bubbles: true }));
+        changed.push({ el, before, after, maxTop });
+      } catch (e) {}
+    }
+
+    window.dispatchEvent(new Event('scroll'));
+    return changed;
+  }
+
+  async function collectDomMessagesAcrossScroll(setStatus) {
+    let collected = [];
+    let stableRounds = 0;
+    let previousCollectedKey = '';
+
+    for (let round = 1; round <= CONFIG.maxAutoScrollRounds; round++) {
+      setStatus(`Collecting loaded conversation windows... (${round}/${CONFIG.maxAutoScrollRounds})`);
+
+      const snapshot = extractCurrentDomMessages();
+      collected = mergeMessageSnapshots(collected, snapshot);
+
+      const currentCollectedKey = [
+        collected.length,
+        messageKey(collected[0] || {}),
+        messageKey(collected[collected.length - 1] || {}),
+      ].join('|||');
+
+      const changed = scrollAllConversationSurfaces(CONFIG.autoScrollStepPx);
+      await sleep(CONFIG.autoScrollDelayMs);
+
+      if (currentCollectedKey === previousCollectedKey && !changed.length) {
+        stableRounds++;
+      } else {
+        stableRounds = 0;
+      }
+      previousCollectedKey = currentCollectedKey;
+
+      if (stableRounds >= CONFIG.autoScrollStableRounds) {
+        break;
+      }
+    }
+
+    // Capture the final viewport after the last downward scroll.
+    collected = mergeMessageSnapshots(collected, extractCurrentDomMessages());
+    return dedupeMessages(collected).filter(m => m.content && m.content.trim());
+  }
+
   /******************************************************************
    * Message extraction
    ******************************************************************/
@@ -547,6 +611,56 @@
     }
 
     return out;
+  }
+
+  function messageKey(message) {
+    return `${message?.role || ''}|||${normalizeText(message?.content || '')}`;
+  }
+
+  function mergeMessageSnapshots(accumulated, snapshot) {
+    const acc = (accumulated || [])
+      .map(m => ({ role: m.role, content: normalizeText(m.content || '') }))
+      .filter(m => m.role && m.content);
+    const next = (snapshot || [])
+      .map(m => ({ role: m.role, content: normalizeText(m.content || '') }))
+      .filter(m => m.role && m.content);
+
+    if (!acc.length) return next;
+    if (!next.length) return acc;
+
+    let overlap = 0;
+    const maxOverlap = Math.min(acc.length, next.length);
+    for (let size = maxOverlap; size >= 1; size--) {
+      let same = true;
+      for (let i = 0; i < size; i++) {
+        if (messageKey(acc[acc.length - size + i]) !== messageKey(next[i])) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        overlap = size;
+        break;
+      }
+    }
+
+    return acc.concat(next.slice(overlap));
+  }
+
+  function extractCurrentDomMessages() {
+    let domMessages = extractMessagesFromTurns();
+    let rawNodes = [];
+
+    if (!domMessages.length) {
+      rawNodes = findMessageNodes();
+      const messages = rawNodes.map(node => ({
+        role: detectRole(node),
+        content: extractMessageContent(node),
+      }));
+      domMessages = dedupeMessages(messages).filter(m => m.content && m.content.trim());
+    }
+
+    return domMessages;
   }
 
   function isPlausiblyCompleteMessageSequence(messages) {
@@ -1037,21 +1151,8 @@
       setStatus('API unavailable, falling back to page parsing (DOM mode)...');
       await autoLoadFullConversation(setStatus, { restoreView: false });
 
-      setStatus('Parsing visible conversation...');
-      let domMessages = extractMessagesFromTurns();
-      let rawNodes = [];
-
-      if (!domMessages.length) {
-        rawNodes = findMessageNodes();
-        if (!rawNodes.length) {
-          throw new Error('No message nodes found. ChatGPT page structure may have changed.');
-        }
-        const messages = rawNodes.map(node => ({
-          role: detectRole(node),
-          content: extractMessageContent(node),
-        }));
-        domMessages = dedupeMessages(messages).filter(m => m.content && m.content.trim());
-      }
+      setStatus('Parsing visible conversation while scrolling down...');
+      let domMessages = await collectDomMessagesAcrossScroll(setStatus);
 
       nonEmpty = domMessages;
 
@@ -1104,6 +1205,7 @@
       buildMarkdown(messages, title, canvasDocs),
     collectExportMarkdown,
     isPlausiblyCompleteMessageSequence,
+    mergeMessageSnapshots,
     normalizeMessageSequence,
     exportConversation,
   };
