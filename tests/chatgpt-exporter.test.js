@@ -131,4 +131,22 @@ function msg(id, role, content, create_time, parent) {
   ]), true);
 })();
 
+
+(function keepsUserMessagesWithNonFinishedStatus() {
+  const payload = {
+    current_node: 'a1',
+    mapping: Object.fromEntries([
+      msg('u1', 'user', 'initial prompt that should not be dropped', 1, null),
+      msg('a1', 'assistant', 'answer to initial prompt', 2, 'u1'),
+    ]),
+  };
+  payload.mapping.u1.message.status = 'submitted';
+  const messages = JSON.parse(JSON.stringify(core.parseMessagesFromConversationPayload(payload)));
+  assert.deepStrictEqual(messages.map(m => m.role), ['user', 'assistant']);
+  assert.deepStrictEqual(messages.map(m => m.content), [
+    'initial prompt that should not be dropped',
+    'answer to initial prompt',
+  ]);
+})();
+
 console.log('chatgpt-exporter regression tests passed');

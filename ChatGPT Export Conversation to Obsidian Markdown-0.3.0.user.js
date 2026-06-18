@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.4
+// @version      0.3.5
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -472,6 +472,14 @@
     const role = message?.author?.role;
     if (role !== 'user' && role !== 'assistant') {
       return false;
+    }
+
+    // User messages can have statuses such as "submitted" in backend payloads,
+    // especially near the beginning of older or long conversations. If they
+    // contain text, keep them; otherwise the export may begin with the
+    // assistant answer and look truncated.
+    if (role === 'user') {
+      return true;
     }
 
     const status = message?.status || '';
