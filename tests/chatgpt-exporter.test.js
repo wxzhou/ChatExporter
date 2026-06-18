@@ -67,6 +67,7 @@ assert.strictEqual(typeof core.buildMarkdownFromMessages, 'function');
 assert.strictEqual(typeof core.collectExportMarkdown, 'function');
 assert.strictEqual(typeof core.isPlausiblyCompleteMessageSequence, 'function');
 assert.strictEqual(typeof core.mergeMessageSnapshots, 'function');
+assert.strictEqual(typeof core.nextDomCollectionStableRounds, 'function');
 
 function msg(id, role, content, create_time, parent) {
   return [id, {
@@ -114,9 +115,48 @@ function msg(id, role, content, create_time, parent) {
 
   const assistantCallouts = (markdown.match(/^> \[!note\]\+ ChatGPT/gm) || []).length;
   assert.strictEqual(assistantCallouts, 1, markdown);
-  assert(markdown.includes('> Short assistant preface.\n>\n> Long assistant answer.'), markdown);
+  assert(markdown.includes('> Short assistant preface.\n> \n> Long assistant answer.'), markdown);
   assert(markdown.includes('> ## Heading in answer'), markdown);
   assert(!markdown.split('\n').some(line => line.trim() && !line.startsWith('>') && !line.startsWith('# ') && !line.startsWith('- Export')), markdown);
+})();
+
+
+(function rendersCalloutsSafelyForObsidianMathComparisons() {
+  const markdown = core.buildMarkdownFromMessages([
+    {
+      role: 'assistant',
+      content: [
+        '如果有 x<y，且不存在 z 使得',
+        '',
+        'x<z<y',
+        '',
+        '内联代码应保留：`Array<T>`。',
+        '',
+        '```js',
+        'const html = "<div>";',
+        '```',
+      ].join('\n'),
+    },
+  ], 'Raw Angle Test');
+
+  assert(markdown.includes('> 如果有 x&lt;y，且不存在 z 使得'), markdown);
+  assert(markdown.includes('> x&lt;z&lt;y'), markdown);
+  assert(markdown.includes('> 内联代码应保留：`Array<T>`。'), markdown);
+  assert(markdown.includes('> const html = "<div>";'), markdown);
+  assert(!markdown.split('\n').some(line => line === '>'), markdown);
+})();
+
+
+(function stopsDomCollectionAfterBottomAndStableMessages() {
+  let stable = 0;
+  stable = core.nextDomCollectionStableRounds('', '3|||first|||last', { atBottom: false }, stable);
+  assert.strictEqual(stable, 0);
+  stable = core.nextDomCollectionStableRounds('3|||first|||last', '3|||first|||last', { atBottom: true }, stable);
+  assert.strictEqual(stable, 1);
+  stable = core.nextDomCollectionStableRounds('3|||first|||last', '3|||first|||last', { atBottom: true }, stable);
+  assert.strictEqual(stable, 2);
+  stable = core.nextDomCollectionStableRounds('3|||first|||last', '4|||first|||new-last', { atBottom: true }, stable);
+  assert.strictEqual(stable, 0);
 })();
 
 

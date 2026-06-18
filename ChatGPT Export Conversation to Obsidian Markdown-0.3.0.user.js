@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.8
+// @version      0.3.9
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -413,13 +413,15 @@
 
   function scrollAllConversationSurfaces(delta) {
     const changed = [];
+    const primary = getScrollableContainer();
     const candidates = [
-      getScrollableContainer(),
+      primary,
       document.scrollingElement,
       document.documentElement,
       document.body,
       ...Array.from(document.querySelectorAll('main, [role="main"], [class*="scroll"], [class*="overflow"], div')),
     ].filter(Boolean);
+    let primaryMoved = false;
 
     for (const el of Array.from(new Set(candidates))) {
       try {
@@ -431,17 +433,55 @@
         el.scrollTop = after;
         el.dispatchEvent(new Event('scroll', { bubbles: true }));
         changed.push({ el, before, after, maxTop });
+        if (el === primary) primaryMoved = true;
       } catch (e) {}
     }
 
     window.dispatchEvent(new Event('scroll'));
-    return changed;
+    return {
+      changed,
+      primaryMoved,
+      primaryAtBottom: getScrollPosition(primary).atBottom,
+    };
+  }
+
+  function getScrollPosition(el) {
+    if (!el) return { top: 0, maxTop: 0, atBottom: true };
+
+    const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+    let top = Number(el.scrollTop || 0);
+
+    if (el === document.scrollingElement || el === document.documentElement || el === document.body) {
+      top = Math.max(
+        top,
+        Number(window.scrollY || window.pageYOffset || 0),
+        Number(document.documentElement?.scrollTop || 0),
+        Number(document.body?.scrollTop || 0)
+      );
+    }
+
+    return {
+      top,
+      maxTop,
+      atBottom: maxTop <= 8 || top >= maxTop - 8,
+    };
+  }
+
+  function getPrimaryScrollState() {
+    return getScrollPosition(getScrollableContainer());
+  }
+
+  function nextDomCollectionStableRounds(previousKey, currentKey, scrollState, stableRounds) {
+    const noNewMessages = Boolean(currentKey) && currentKey === previousKey;
+    const reachedBottom = Boolean(scrollState?.atBottom);
+    return noNewMessages && reachedBottom ? stableRounds + 1 : 0;
   }
 
   async function collectDomMessagesAcrossScroll(setStatus) {
     let collected = [];
     let stableRounds = 0;
     let previousCollectedKey = '';
+    let previousScrollReachedEnd = false;
 
     for (let round = 1; round <= CONFIG.maxAutoScrollRounds; round++) {
       setStatus(`Collecting loaded conversation windows... (${round}/${CONFIG.maxAutoScrollRounds})`);
@@ -455,19 +495,22 @@
         messageKey(collected[collected.length - 1] || {}),
       ].join('|||');
 
-      const changed = scrollAllConversationSurfaces(CONFIG.autoScrollStepPx);
-      await sleep(CONFIG.autoScrollDelayMs);
-
-      if (currentCollectedKey === previousCollectedKey && !changed.length) {
-        stableRounds++;
-      } else {
-        stableRounds = 0;
-      }
+      const scrollState = getPrimaryScrollState();
+      stableRounds = nextDomCollectionStableRounds(
+        previousCollectedKey,
+        currentCollectedKey,
+        { atBottom: scrollState.atBottom || previousScrollReachedEnd },
+        stableRounds
+      );
       previousCollectedKey = currentCollectedKey;
 
       if (stableRounds >= CONFIG.autoScrollStableRounds) {
         break;
       }
+
+      const scrollResult = scrollAllConversationSurfaces(CONFIG.autoScrollStepPx);
+      previousScrollReachedEnd = Boolean(scrollResult.primaryAtBottom || !scrollResult.primaryMoved);
+      await sleep(CONFIG.autoScrollDelayMs);
     }
 
     // Capture the final viewport after the last downward scroll.
@@ -1121,10 +1164,55 @@
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n');
 
+    let inFence = false;
+    let fenceMarker = '';
+
     return safe
       .split('\n')
-      .map(line => line ? `> ${line}` : '>')
+      .map(line => {
+        const trimmed = line.trim();
+        const fenceMatch = trimmed.match(/^(```+|~~~+)/);
+        const shouldToggleFence =
+          fenceMatch &&
+          (!inFence || fenceMatch[1][0] === fenceMarker[0]);
+
+        let renderedLine = line;
+        if (shouldToggleFence) {
+          if (inFence) {
+            inFence = false;
+            fenceMarker = '';
+          } else {
+            inFence = true;
+            fenceMarker = fenceMatch[1];
+          }
+        } else if (!inFence) {
+          renderedLine = escapeRawAnglesOutsideInlineCode(line);
+        }
+
+        // Obsidian's callout parser is more reliable when blank body lines
+        // remain explicit blockquote lines with a trailing space. A bare ">"
+        // can render as a normal quote marker after raw-angle text such as
+        // "x<z<y" in long mathematical answers.
+        return renderedLine ? `> ${renderedLine}` : '> ';
+      })
       .join('\n');
+  }
+
+  function escapeRawAnglesOutsideInlineCode(line) {
+    const input = String(line || '');
+    let out = '';
+    let cursor = 0;
+    const codeSpanRe = /(`+)([\s\S]*?)(\1)/g;
+    let match;
+
+    while ((match = codeSpanRe.exec(input))) {
+      out += input.slice(cursor, match.index).replace(/</g, '&lt;');
+      out += match[0];
+      cursor = match.index + match[0].length;
+    }
+
+    out += input.slice(cursor).replace(/</g, '&lt;');
+    return out;
   }
 
   function buildMarkdown(messages, title, canvasDocs = []) {
@@ -1254,6 +1342,7 @@
     isPlausiblyCompleteMessageSequence,
     mergeMessageSnapshots,
     normalizeMessageSequence,
+    nextDomCollectionStableRounds,
     exportConversation,
   };
 
