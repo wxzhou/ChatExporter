@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.7
+// @version      0.3.8
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -617,16 +617,49 @@
     return `${message?.role || ''}|||${normalizeText(message?.content || '')}`;
   }
 
+  function normalizeMessageForMerge(message) {
+    const normalized = {
+      role: message?.role,
+      content: normalizeText(message?.content || ''),
+    };
+    const order = Number(message?.orderKey);
+    if (Number.isFinite(order)) normalized.orderKey = order;
+    return normalized;
+  }
+
   function mergeMessageSnapshots(accumulated, snapshot) {
     const acc = (accumulated || [])
-      .map(m => ({ role: m.role, content: normalizeText(m.content || '') }))
+      .map(normalizeMessageForMerge)
       .filter(m => m.role && m.content);
     const next = (snapshot || [])
-      .map(m => ({ role: m.role, content: normalizeText(m.content || '') }))
+      .map(normalizeMessageForMerge)
       .filter(m => m.role && m.content);
 
     if (!acc.length) return next;
     if (!next.length) return acc;
+
+    const combined = acc.concat(next);
+    const hasOrderKeys = combined.some(m => Number.isFinite(m.orderKey));
+
+    if (hasOrderKeys) {
+      const byKey = new Map();
+      for (const m of combined) {
+        const key = Number.isFinite(m.orderKey)
+          ? `order:${m.orderKey}`
+          : `content:${messageKey(m)}`;
+        const existing = byKey.get(key);
+        if (!existing || m.content.length > existing.content.length) {
+          byKey.set(key, m);
+        }
+      }
+
+      return Array.from(byKey.values()).sort((a, b) => {
+        const ao = Number.isFinite(a.orderKey) ? a.orderKey : Number.POSITIVE_INFINITY;
+        const bo = Number.isFinite(b.orderKey) ? b.orderKey : Number.POSITIVE_INFINITY;
+        if (ao !== bo) return ao - bo;
+        return messageKey(a).localeCompare(messageKey(b));
+      });
+    }
 
     let overlap = 0;
     const maxOverlap = Math.min(acc.length, next.length);
@@ -653,9 +686,10 @@
 
     if (!domMessages.length) {
       rawNodes = findMessageNodes();
-      const messages = rawNodes.map(node => ({
+      const messages = rawNodes.map((node, nodeIndex) => ({
         role: detectRole(node),
         content: extractMessageContent(node),
+        orderKey: nodeIndex + 1,
       }));
       domMessages = dedupeMessages(messages).filter(m => m.content && m.content.trim());
     }
@@ -843,6 +877,18 @@
     return md;
   }
 
+
+  function getTurnOrder(turn, fallbackIndex) {
+    const attrs = [
+      turn?.getAttribute?.('data-testid') || '',
+      turn?.id || '',
+      turn?.getAttribute?.('aria-label') || '',
+    ].join(' ');
+    const m = attrs.match(/conversation-turn-(\d+)|turn-(\d+)|(\d+)/i);
+    if (m) return Number(m[1] || m[2] || m[3]);
+    return fallbackIndex + 1;
+  }
+
   function extractMessagesFromTurns() {
     const turnSelectors = [
       '[data-testid^="conversation-turn-"]',
@@ -854,20 +900,21 @@
 
     const out = [];
 
-    for (const turn of turns) {
+    turns.forEach((turn, turnIndex) => {
+      const turnOrder = getTurnOrder(turn, turnIndex);
       const userNodes = Array.from(turn.querySelectorAll('[data-message-author-role="user"]'));
       const assistantNodes = Array.from(turn.querySelectorAll('[data-message-author-role="assistant"]'));
 
-      for (const node of userNodes) {
+      userNodes.forEach((node, nodeIndex) => {
         const content = extractMessageContent(node);
-        if (content) out.push({ role: 'user', content });
-      }
+        if (content) out.push({ role: 'user', content, orderKey: turnOrder * 10 + nodeIndex * 0.01 });
+      });
 
       if (assistantNodes.length) {
-        for (const node of assistantNodes) {
+        assistantNodes.forEach((node, nodeIndex) => {
           const content = extractMessageContent(node);
-          if (content) out.push({ role: 'assistant', content });
-        }
+          if (content) out.push({ role: 'assistant', content, orderKey: turnOrder * 10 + 5 + nodeIndex * 0.01 });
+        });
       } else {
         // Newer UI variants may omit role attributes on assistant blocks.
         const richBlocks = Array.from(turn.querySelectorAll(
@@ -884,10 +931,10 @@
             .map(el => ({ el, score: (el.innerText || '').trim().length }))
             .sort((a, b) => b.score - a.score)[0];
           const content = extractMessageContent(best.el);
-          if (content) out.push({ role: 'assistant', content });
+          if (content) out.push({ role: 'assistant', content, orderKey: turnOrder * 10 + 5 });
         }
       }
-    }
+    });
 
     return dedupeMessages(out).filter(m => m.content && m.content.trim());
   }

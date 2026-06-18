@@ -180,4 +180,27 @@ function msg(id, role, content, create_time, parent) {
   ]);
 })();
 
+
+(function sortsAndDedupesVirtualizedSnapshotsByOrderKey() {
+  let acc = [];
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'user', content: 'u3', orderKey: 30 },
+    { role: 'assistant', content: 'a3', orderKey: 31 },
+  ]);
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'user', content: 'u1', orderKey: 10 },
+    { role: 'assistant', content: 'a1', orderKey: 11 },
+    { role: 'user', content: 'u3', orderKey: 30 },
+  ]);
+  acc = core.mergeMessageSnapshots(acc, [
+    { role: 'user', content: 'u2', orderKey: 20 },
+    { role: 'assistant', content: 'a2', orderKey: 21 },
+    { role: 'assistant', content: 'a3', orderKey: 31 },
+  ]);
+  const plain = JSON.parse(JSON.stringify(acc));
+  assert.deepStrictEqual(plain.map(m => m.role + ':' + m.content), [
+    'user:u1', 'assistant:a1', 'user:u2', 'assistant:a2', 'user:u3', 'assistant:a3'
+  ]);
+})();
+
 console.log('chatgpt-exporter regression tests passed');
