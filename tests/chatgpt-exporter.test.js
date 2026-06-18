@@ -149,4 +149,11 @@ function msg(id, role, content, create_time, parent) {
   ]);
 })();
 
+
+(function usesDomFallbackWithoutRestoringToBottomBeforeParsing() {
+  const source = fs.readFileSync(scriptPath, 'utf8');
+  assert(source.includes('await autoLoadFullConversation(setStatus, { restoreView: false });'));
+  assert(source.includes('Parsing from the loaded top of the conversation'));
+})();
+
 console.log('chatgpt-exporter regression tests passed');

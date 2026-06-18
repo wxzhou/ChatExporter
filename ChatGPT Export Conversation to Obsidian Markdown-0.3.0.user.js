@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.5
+// @version      0.3.6
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -351,7 +351,8 @@
     return [roleNodes.length, turnNodes.length, firstRole, firstText].join('|||');
   }
 
-  async function autoLoadFullConversation(setStatus) {
+  async function autoLoadFullConversation(setStatus, options = {}) {
+    const restoreView = options.restoreView !== false;
     const scroller = getScrollableContainer();
     if (!scroller) return;
 
@@ -399,10 +400,15 @@
       }
     }
 
-    setStatus('Restoring view...');
-    scroller.scrollTop = scroller.scrollHeight;
-    scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
-    await sleep(300);
+    if (restoreView) {
+      setStatus('Restoring view...');
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+      await sleep(300);
+    } else {
+      setStatus('Parsing from the loaded top of the conversation...');
+      await sleep(300);
+    }
   }
 
   /******************************************************************
@@ -1029,7 +1035,7 @@
 
     if (!nonEmpty.length) {
       setStatus('API unavailable, falling back to page parsing (DOM mode)...');
-      await autoLoadFullConversation(setStatus);
+      await autoLoadFullConversation(setStatus, { restoreView: false });
 
       setStatus('Parsing visible conversation...');
       let domMessages = extractMessagesFromTurns();
