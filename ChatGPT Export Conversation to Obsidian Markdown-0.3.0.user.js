@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.3
+// @version      0.3.4
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -305,21 +305,37 @@
    * Scroll / load all messages
    ******************************************************************/
   function getScrollableContainer() {
-    const candidates = [
-      document.querySelector('main'),
-      document.querySelector('[role="main"]'),
+    const roots = [
       document.scrollingElement,
       document.documentElement,
       document.body,
+      document.querySelector('main'),
+      document.querySelector('[role="main"]'),
+      ...Array.from(document.querySelectorAll('main, [role="main"], [class*="scroll"], [class*="overflow"], div')),
     ].filter(Boolean);
 
+    const unique = Array.from(new Set(roots));
     let best = null;
-    let bestDelta = -1;
+    let bestScore = -Infinity;
 
-    for (const el of candidates) {
+    for (const el of unique) {
       const delta = (el.scrollHeight || 0) - (el.clientHeight || 0);
-      if (delta > bestDelta) {
-        bestDelta = delta;
+      if (delta < 80) continue;
+
+      let rect = { width: window.innerWidth, height: window.innerHeight };
+      try {
+        rect = el.getBoundingClientRect();
+      } catch (e) {}
+
+      const style = window.getComputedStyle(el);
+      const overflowBonus = /(auto|scroll)/.test(`${style.overflowY} ${style.overflow}`) ? 2000 : 0;
+      const roleBonus = el.matches?.('main, [role="main"]') ? 1500 : 0;
+      const messageBonus = el.querySelector?.('[data-message-author-role], [data-testid^="conversation-turn-"]') ? 5000 : 0;
+      const viewportBonus = rect.height > window.innerHeight * 0.45 && rect.width > window.innerWidth * 0.45 ? 1000 : 0;
+      const score = delta + overflowBonus + roleBonus + messageBonus + viewportBonus;
+
+      if (score > bestScore) {
+        bestScore = score;
         best = el;
       }
     }
@@ -327,11 +343,20 @@
     return best || document.scrollingElement || document.documentElement || document.body;
   }
 
+  function getConversationDomSignature() {
+    const roleNodes = Array.from(document.querySelectorAll('[data-message-author-role]'));
+    const turnNodes = Array.from(document.querySelectorAll('[data-testid^="conversation-turn-"]'));
+    const firstRole = roleNodes[0]?.getAttribute('data-message-author-role') || '';
+    const firstText = normalizeText(roleNodes[0]?.innerText || roleNodes[0]?.textContent || '').slice(0, 160);
+    return [roleNodes.length, turnNodes.length, firstRole, firstText].join('|||');
+  }
+
   async function autoLoadFullConversation(setStatus) {
     const scroller = getScrollableContainer();
     if (!scroller) return;
 
-    let previousHeight = -1;
+    let previousSignature = '';
+    let previousTop = -1;
     let stableRounds = 0;
 
     scroller.scrollTop = scroller.scrollHeight;
@@ -340,29 +365,34 @@
     for (let round = 1; round <= CONFIG.maxAutoScrollRounds; round++) {
       setStatus(`Loading full conversation... (${round}/${CONFIG.maxAutoScrollRounds})`);
 
-      const currentHeight = scroller.scrollHeight;
       const beforeTop = scroller.scrollTop;
-
       scroller.scrollTop = Math.max(0, beforeTop - CONFIG.autoScrollStepPx);
       scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
       window.dispatchEvent(new Event('scroll'));
 
-      await sleep(CONFIG.autoScrollDelayMs);
-
-      const newHeight = scroller.scrollHeight;
-      const topNow = scroller.scrollTop;
-
-      if (topNow === 0 && newHeight === previousHeight) {
-        stableRounds++;
-      } else if (newHeight === previousHeight) {
-        stableRounds++;
-      } else {
-        stableRounds = 0;
+      // ChatGPT often virtualizes long conversations. Nudge all plausible
+      // scroll surfaces upward too, so we do not depend on one guessed container.
+      for (const el of Array.from(document.querySelectorAll('main, [role="main"], [class*="scroll"], [class*="overflow"], div'))) {
+        try {
+          if ((el.scrollHeight || 0) - (el.clientHeight || 0) > 80) {
+            el.scrollTop = Math.max(0, el.scrollTop - CONFIG.autoScrollStepPx);
+            el.dispatchEvent(new Event('scroll', { bubbles: true }));
+          }
+        } catch (e) {}
       }
 
-      previousHeight = newHeight;
+      await sleep(CONFIG.autoScrollDelayMs);
 
-      log({ round, currentHeight, newHeight, topNow, stableRounds });
+      const topNow = scroller.scrollTop;
+      const signature = getConversationDomSignature();
+      const unchanged = signature === previousSignature && Math.abs(topNow - previousTop) < 4;
+      if (unchanged) stableRounds++;
+      else stableRounds = 0;
+
+      previousSignature = signature;
+      previousTop = topNow;
+
+      log({ round, topNow, stableRounds, signature });
 
       if (stableRounds >= CONFIG.autoScrollStableRounds && topNow === 0) {
         break;
@@ -371,6 +401,7 @@
 
     setStatus('Restoring view...');
     scroller.scrollTop = scroller.scrollHeight;
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
     await sleep(300);
   }
 
@@ -1010,13 +1041,17 @@
 
       nonEmpty = domMessages;
 
-      if (!nonEmpty.length && apiMessages.length) {
+      if (!nonEmpty.length && apiMessages.length && isPlausiblyCompleteMessageSequence(apiMessages)) {
         nonEmpty = apiMessages;
       }
     }
 
     if (!nonEmpty.length) {
       throw new Error('Messages were found, but content extraction returned empty text.');
+    }
+
+    if (!isPlausiblyCompleteMessageSequence(nonEmpty)) {
+      throw new Error('Export still starts with an assistant message after loading. This usually means ChatGPT did not load the beginning of this long conversation yet. Scroll to the top once, then retry export.');
     }
 
     setStatus('Parsing canvas documents...');
