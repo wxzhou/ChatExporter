@@ -65,6 +65,7 @@ assert(core, 'userscript should expose window.ChatGPTObsidianExporter for regres
 assert.strictEqual(typeof core.parseMessagesFromConversationPayload, 'function');
 assert.strictEqual(typeof core.buildMarkdownFromMessages, 'function');
 assert.strictEqual(typeof core.collectExportMarkdown, 'function');
+assert.strictEqual(typeof core.isPlausiblyCompleteMessageSequence, 'function');
 
 function msg(id, role, content, create_time, parent) {
   return [id, {
@@ -115,6 +116,19 @@ function msg(id, role, content, create_time, parent) {
   assert(markdown.includes('> Short assistant preface.\n>\n> Long assistant answer.'), markdown);
   assert(markdown.includes('> ## Heading in answer'), markdown);
   assert(!markdown.split('\n').some(line => line.trim() && !line.startsWith('>') && !line.startsWith('# ') && !line.startsWith('- Export')), markdown);
+})();
+
+
+(function detectsApiResultStartingWithAssistantAsIncomplete() {
+  assert.strictEqual(core.isPlausiblyCompleteMessageSequence([
+    { role: 'assistant', content: 'orphan answer' },
+    { role: 'user', content: 'follow-up' },
+    { role: 'assistant', content: 'reply' },
+  ]), false);
+  assert.strictEqual(core.isPlausiblyCompleteMessageSequence([
+    { role: 'user', content: 'first prompt' },
+    { role: 'assistant', content: 'first answer' },
+  ]), true);
 })();
 
 console.log('chatgpt-exporter regression tests passed');

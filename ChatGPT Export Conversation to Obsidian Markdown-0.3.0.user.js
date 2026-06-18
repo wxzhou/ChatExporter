@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Export Conversation to Obsidian Markdown
 // @namespace    http://tampermonkey.net/
-// @version      0.3.2
+// @version      0.3.3
 // @description  Export the currently opened ChatGPT conversation to Obsidian-friendly Markdown, auto-scroll upward to load long chats, and include visible canvas docs when possible.
 // @author       OpenAI
 // @match        https://chatgpt.com/*
@@ -504,6 +504,18 @@
     return out;
   }
 
+  function isPlausiblyCompleteMessageSequence(messages) {
+    const normalized = normalizeMessageSequence(messages);
+    if (!normalized.length) return false;
+
+    // A normal ChatGPT conversation branch starts with a user prompt. If the
+    // backend API returns an assistant message first, it is usually a truncated
+    // tail of a long conversation rather than a complete exportable session.
+    if (normalized[0].role !== 'user') return false;
+
+    return true;
+  }
+
   function parseMessagesFromConversationPayload(payload) {
     const mapping = payload?.mapping;
     if (!mapping || typeof mapping !== 'object') return [];
@@ -965,9 +977,15 @@
     setStatus('Reading conversation data (API mode)...');
     const conversationId = getConversationIdFromUrl();
     let nonEmpty = [];
+    let apiMessages = [];
 
     if (conversationId) {
-      nonEmpty = await fetchConversationMessagesFromApi(conversationId);
+      apiMessages = await fetchConversationMessagesFromApi(conversationId);
+      if (isPlausiblyCompleteMessageSequence(apiMessages)) {
+        nonEmpty = apiMessages;
+      } else if (apiMessages.length) {
+        setStatus('API returned a truncated-looking conversation, falling back to page parsing (DOM mode)...');
+      }
     }
 
     if (!nonEmpty.length) {
@@ -991,6 +1009,10 @@
       }
 
       nonEmpty = domMessages;
+
+      if (!nonEmpty.length && apiMessages.length) {
+        nonEmpty = apiMessages;
+      }
     }
 
     if (!nonEmpty.length) {
@@ -1032,6 +1054,7 @@
     buildMarkdownFromMessages: (messages, title = 'ChatGPT Conversation', canvasDocs = []) =>
       buildMarkdown(messages, title, canvasDocs),
     collectExportMarkdown,
+    isPlausiblyCompleteMessageSequence,
     normalizeMessageSequence,
     exportConversation,
   };
