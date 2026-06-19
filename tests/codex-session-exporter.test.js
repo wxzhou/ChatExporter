@@ -117,6 +117,9 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '评估正刊故事线', titleSource: 'index' }), '评估正刊故事线');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[B')), 'down');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[A')), 'up');
+  assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[<65;10;10M')), 'down');
+  assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[<64;10;10M')), 'up');
+  assert.deepStrictEqual(tui.keyActionsFromChunk(Buffer.from('\x1b[B\x1b[B')), ['down', 'down']);
 })();
 
 (function tuiMenuHasProjectRowsAndActions() {
@@ -128,6 +131,9 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   const selectable = tui.selectableIndexes(rows);
   assert(selectable.length > 0);
   assert(selectable.every(index => rows[index].kind !== 'project' && rows[index].kind !== 'spacer'));
+  const viewport = tui.computeViewport(rows, selectable[selectable.length - 1], 0, 12, '');
+  assert(viewport.scrollTop > 0, 'viewport should scroll down to reveal selected bottom action');
+  assert(viewport.showBottomEllipsis === false, 'selected final item should not have hidden rows below');
 })();
 
 console.log('codex-session-exporter regression tests passed');

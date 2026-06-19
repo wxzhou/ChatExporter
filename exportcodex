@@ -9,11 +9,18 @@ const exporter = require('./codex_session_exporter');
 const STATE_PATH = path.join(__dirname, '.exportcodex-state.json');
 const RECENT_LIMIT = 20;
 const ANSI = {
-  clear: '\x1b[2J\x1b[H',
+  clearScreenDown: '\x1b[J',
+  cursorHome: '\x1b[H',
   reset: '\x1b[0m',
   bold: '\x1b[1m',
   dim: '\x1b[2m',
   inverse: '\x1b[7m',
+  hideCursor: '\x1b[?25l',
+  showCursor: '\x1b[?25h',
+  alternateScreen: '\x1b[?1049h',
+  normalScreen: '\x1b[?1049l',
+  enableMouse: '\x1b[?1000h\x1b[?1006h',
+  disableMouse: '\x1b[?1000l\x1b[?1006l',
 };
 
 function loadState() {
@@ -131,39 +138,126 @@ function renderSelectableLine(text, selected) {
   return `${ANSI.inverse}${text}${ANSI.reset}`;
 }
 
-function renderMenu(items, selectedIndex, mode, message = '') {
-  process.stdout.write(ANSI.clear);
-  console.log(`${ANSI.bold}exportcodex${ANSI.reset}`);
-  console.log(mode === 'all' ? 'All unarchived sessions' : `Recent ${RECENT_LIMIT} unarchived sessions`);
-  console.log(`${ANSI.dim}↑/↓ or j/k to move, Enter to export, q to exit${ANSI.reset}\n`);
+function menuHeader(mode) {
+  return [
+    `${ANSI.bold}exportcodex${ANSI.reset}`,
+    mode === 'all' ? 'All unarchived sessions' : `Recent ${RECENT_LIMIT} unarchived sessions`,
+    `${ANSI.dim}↑/↓ or j/k to move, Enter to export, q to exit${ANSI.reset}`,
+    '',
+  ];
+}
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const selected = i === selectedIndex;
-    if (item.kind === 'project') {
-      console.log(`· ${ANSI.bold}${item.label}${ANSI.reset}`);
-    } else if (item.kind === 'session') {
-      const line = `    · ${item.label}`;
-      console.log(renderSelectableLine(line, selected));
-    } else if (item.kind === 'spacer') {
-      console.log('');
-    } else {
-      const line = `· ${item.label}`;
-      console.log(renderSelectableLine(line, selected));
-    }
+function terminalSize() {
+  return {
+    rows: Math.max(12, process.stdout.rows || 24),
+    columns: Math.max(48, process.stdout.columns || 100),
+  };
+}
+
+function messageLineCount(message) {
+  return message ? String(message).split('\n').length + 1 : 0;
+}
+
+function computeViewport(items, selectedIndex, scrollTop = 0, terminalRows = terminalSize().rows, message = '') {
+  const headerRows = menuHeader('recent').length;
+  const reservedRows = headerRows + messageLineCount(message) + 1;
+  const viewportRows = Math.max(5, terminalRows - reservedRows);
+  const contentRows = Math.max(1, viewportRows - 2);
+  const maxScrollTop = Math.max(0, items.length - contentRows);
+  let nextScrollTop = Math.max(0, Math.min(scrollTop, maxScrollTop));
+
+  if (selectedIndex < nextScrollTop) nextScrollTop = selectedIndex;
+  if (selectedIndex >= nextScrollTop + contentRows) {
+    nextScrollTop = selectedIndex - contentRows + 1;
+  }
+  nextScrollTop = Math.max(0, Math.min(nextScrollTop, maxScrollTop));
+
+  const visibleItems = items.slice(nextScrollTop, nextScrollTop + contentRows);
+  return {
+    scrollTop: nextScrollTop,
+    visibleItems,
+    contentRows,
+    showTopEllipsis: nextScrollTop > 0,
+    showBottomEllipsis: nextScrollTop + contentRows < items.length,
+  };
+}
+
+function rowText(item, columns = terminalSize().columns) {
+  if (item.kind === 'project') {
+    return `· ${ANSI.bold}${trimOneLine(item.label, Math.max(10, columns - 4))}${ANSI.reset}`;
+  }
+  if (item.kind === 'session') {
+    return `    · ${trimOneLine(item.label, Math.max(10, columns - 8))}`;
+  }
+  if (item.kind === 'spacer') return '';
+  return `· ${trimOneLine(item.label, Math.max(10, columns - 4))}`;
+}
+
+function renderMenu(items, selectedIndex, mode, message = '', scrollTop = 0) {
+  const size = terminalSize();
+  const viewport = computeViewport(items, selectedIndex, scrollTop, size.rows, message);
+  const lines = [];
+  lines.push(...menuHeader(mode));
+
+  if (viewport.showTopEllipsis) lines.push(`${ANSI.dim}⋯${ANSI.reset}`);
+  for (let offset = 0; offset < viewport.visibleItems.length; offset++) {
+    const index = viewport.scrollTop + offset;
+    const item = viewport.visibleItems[offset];
+    const selected = index === selectedIndex;
+    lines.push(renderSelectableLine(rowText(item, size.columns), selected));
+  }
+  if (viewport.showBottomEllipsis) lines.push(`${ANSI.dim}⋯${ANSI.reset}`);
+
+  if (message) {
+    lines.push('');
+    lines.push(message);
   }
 
-  if (message) console.log(`\n${message}`);
+  process.stdout.write(ANSI.cursorHome + ANSI.clearScreenDown + lines.join('\n'));
+  return viewport.scrollTop;
+}
+
+function keyActionsFromChunk(chunk) {
+  let s = chunk.toString('utf8');
+  const actions = [];
+
+  while (s.length) {
+    const sgrMouse = s.match(/^\x1b\[<(\d+);\d+;\d+[mM]/);
+    if (sgrMouse) {
+      const button = Number(sgrMouse[1]);
+      if (button === 64) actions.push('up');
+      if (button === 65) actions.push('down');
+      s = s.slice(sgrMouse[0].length);
+      continue;
+    }
+
+    const escapeMap = [
+      ['\x1b[B', 'down'], ['\x1bOB', 'down'],
+      ['\x1b[A', 'up'], ['\x1bOA', 'up'],
+      ['\x1b[6~', 'pageDown'], ['\x1b[5~', 'pageUp'],
+      ['\x1b[H', 'home'], ['\x1bOH', 'home'],
+      ['\x1b[F', 'end'], ['\x1bOF', 'end'],
+    ];
+    const matched = escapeMap.find(([seq]) => s.startsWith(seq));
+    if (matched) {
+      actions.push(matched[1]);
+      s = s.slice(matched[0].length);
+      continue;
+    }
+
+    const ch = s[0];
+    if (ch === '\u0003' || ch === 'q') actions.push('exit');
+    else if (ch === '\r' || ch === '\n') actions.push('enter');
+    else if (ch === 'j') actions.push('down');
+    else if (ch === 'k') actions.push('up');
+    s = s.slice(1);
+  }
+
+  return actions;
 }
 
 function keyActionFromChunk(chunk) {
-  const s = chunk.toString('utf8');
-  if (s === '\u0003') return 'exit';
-  if (s === 'q') return 'exit';
-  if (s === '\r' || s === '\n') return 'enter';
-  if (s === 'j' || s === '\x1b[B' || s === '\x1bOB') return 'down';
-  if (s === 'k' || s === '\x1b[A' || s === '\x1bOA') return 'up';
-  return '';
+  return keyActionsFromChunk(chunk)[0] || '';
 }
 
 function selectMenuItem(items, mode, message = '') {
@@ -171,13 +265,16 @@ function selectMenuItem(items, mode, message = '') {
     const selectable = selectableIndexes(items);
     let selectedPointer = 0;
     let selectedIndex = selectable[selectedPointer] ?? 0;
-    renderMenu(items, selectedIndex, mode, message);
+    let scrollTop = 0;
+    scrollTop = renderMenu(items, selectedIndex, mode, message, scrollTop);
 
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    if (process.stdout.isTTY) process.stdout.write(ANSI.enableMouse);
     process.stdin.resume();
 
     function cleanup() {
       process.stdin.removeListener('data', onData);
+      if (process.stdout.isTTY) process.stdout.write(ANSI.disableMouse);
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
     }
@@ -185,22 +282,45 @@ function selectMenuItem(items, mode, message = '') {
     function move(delta) {
       selectedPointer = (selectedPointer + delta + selectable.length) % selectable.length;
       selectedIndex = selectable[selectedPointer];
-      renderMenu(items, selectedIndex, mode, message);
+    }
+
+    function jumpToPointer(nextPointer) {
+      selectedPointer = Math.max(0, Math.min(nextPointer, selectable.length - 1));
+      selectedIndex = selectable[selectedPointer];
     }
 
     function onData(chunk) {
-      const action = keyActionFromChunk(chunk);
-      if (action === 'up') return move(-1);
-      if (action === 'down') return move(1);
-      if (action === 'enter') {
-        cleanup();
-        resolve(items[selectedIndex]);
-        return;
+      let dirty = false;
+      for (const action of keyActionsFromChunk(chunk)) {
+        if (action === 'up') {
+          move(-1);
+          dirty = true;
+        } else if (action === 'down') {
+          move(1);
+          dirty = true;
+        } else if (action === 'pageUp') {
+          move(-Math.max(5, terminalSize().rows - 8));
+          dirty = true;
+        } else if (action === 'pageDown') {
+          move(Math.max(5, terminalSize().rows - 8));
+          dirty = true;
+        } else if (action === 'home') {
+          jumpToPointer(0);
+          dirty = true;
+        } else if (action === 'end') {
+          jumpToPointer(selectable.length - 1);
+          dirty = true;
+        } else if (action === 'enter') {
+          cleanup();
+          resolve(items[selectedIndex]);
+          return;
+        } else if (action === 'exit') {
+          cleanup();
+          resolve({ kind: 'exit', label: 'exit' });
+          return;
+        }
       }
-      if (action === 'exit') {
-        cleanup();
-        resolve({ kind: 'exit', label: 'exit' });
-      }
+      if (dirty) scrollTop = renderMenu(items, selectedIndex, mode, message, scrollTop);
     }
 
     process.stdin.on('data', onData);
@@ -219,7 +339,7 @@ function ask(question, defaultValue = '') {
 }
 
 async function exportSelectedSession(session, state) {
-  process.stdout.write(ANSI.clear);
+  process.stdout.write(ANSI.cursorHome + ANSI.clearScreenDown + ANSI.showCursor);
   console.log(`${ANSI.bold}Export Codex session${ANSI.reset}\n`);
   console.log(`Project: ${projectTitle(session.cwd)}`);
   console.log(`Session: ${session.title}`);
@@ -242,10 +362,17 @@ async function exportSelectedSession(session, state) {
   console.log(`\nExported ${result.messageCount} messages:`);
   console.log(result.outputPath);
   await ask('\nPress Enter to return to the session list', '');
+  if (process.stdout.isTTY) process.stdout.write(ANSI.hideCursor);
   return `Saved: ${result.outputPath}`;
 }
 
 async function main() {
+  const useAlternateScreen = Boolean(process.stdout.isTTY);
+  if (useAlternateScreen) {
+    process.stdout.write(ANSI.alternateScreen + ANSI.hideCursor);
+  }
+
+  try {
   const state = loadState();
   let mode = 'recent';
   let message = '';
@@ -278,6 +405,11 @@ async function main() {
       }
     }
   }
+  } finally {
+    if (useAlternateScreen) {
+      process.stdout.write(ANSI.disableMouse + ANSI.showCursor + ANSI.normalScreen);
+    }
+  }
 }
 
 if (require.main === module) {
@@ -291,6 +423,8 @@ module.exports = {
   buildMenuItems,
   selectableIndexes,
   keyActionFromChunk,
+  keyActionsFromChunk,
+  computeViewport,
   projectTitle,
   trimOneLine,
   uniqueMarkdownPath,
