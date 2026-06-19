@@ -267,9 +267,11 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   const sessions = [
     { id: 'solo-new', title: '非项目新', titleSource: 'index', cwd: '/generated/new', isProjectless: true, updatedAtMs: 900 },
     { id: 'regular-new', title: '普通项目新', titleSource: 'index', cwd: '/repo/Regular', isProjectless: false, updatedAtMs: 800 },
+    { id: 'stale-project', title: '旧归档残留项目', titleSource: 'index', cwd: '/repo/Stale', isProjectless: false, updatedAtMs: 700 },
     { id: 'pinned-project-session', title: '置顶项目会话', titleSource: 'index', cwd: '/repo/Pinned', isProjectless: false, updatedAtMs: 100 },
     { id: 'regular-old', title: '普通项目旧', titleSource: 'index', cwd: '/repo/Regular', isProjectless: false, updatedAtMs: 50 },
     { id: 'pinned-solo', title: '置顶非项目', titleSource: 'index', cwd: '/generated/pinned', isProjectless: true, updatedAtMs: 10 },
+    { id: 'documents-codex', title: 'Documents Codex 非项目', titleSource: 'index', cwd: '/Users/zwx/Documents/Codex/2026-06-05/codex-prompt', isProjectless: false, updatedAtMs: 5 },
   ];
 
   const rows = tui.buildMenuItemsFromSessions('all', sessions, {
@@ -286,8 +288,22 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
     'session:普通项目新',
     'session:普通项目旧',
     'session:非项目新',
-    'spacer:undefined',
+    'session:Documents Codex 非项目',
   ]);
+  assert(!rows.some(row => row.label === '旧归档残留项目'));
+})();
+
+(function viewportKeepsProjectHeaderAboveSelectedSessionWhenPossible() {
+  const tui = require('../exportcodex');
+  const rows = [
+    { kind: 'project', label: 'Project' },
+    { kind: 'session', label: 'Session', topLevel: false },
+    { kind: 'session', label: 'Second', topLevel: false },
+    { kind: 'session', label: 'Third', topLevel: false },
+  ];
+  const viewport = tui.computeViewport(rows, 1, 1, 20, '');
+  assert.strictEqual(viewport.scrollTop, 0);
+  assert.strictEqual(viewport.visibleItems[0].kind, 'project');
 })();
 
 console.log('codex-session-exporter regression tests passed');

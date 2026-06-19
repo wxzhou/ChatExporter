@@ -101,6 +101,15 @@ function projectRows(project, sessions) {
   return rows;
 }
 
+function isDocumentsCodexSession(session) {
+  const cwd = String(session?.cwd || '');
+  const home = process.env.HOME || '';
+  const documentsCodex = home
+    ? path.join(home, 'Documents', 'Codex')
+    : '/Users/zwx/Documents/Codex';
+  return cwd === documentsCodex || cwd.startsWith(`${documentsCodex}${path.sep}`);
+}
+
 function sidebarOrderedRows(sessions, sidebarState = {}) {
   const rows = [];
   const pinnedThreadIds = new Set([
@@ -109,6 +118,7 @@ function sidebarOrderedRows(sessions, sidebarState = {}) {
   ].map(String));
   const pinnedProjectIds = (sidebarState.pinnedProjectIds || []).map(String);
   const projectOrder = (sidebarState.projectOrder || []).map(String);
+  const sidebarProjectIds = new Set([...pinnedProjectIds, ...projectOrder]);
   const groups = new Map();
   const pinnedSessions = [];
   const projectlessSessions = [];
@@ -118,12 +128,13 @@ function sidebarOrderedRows(sessions, sidebarState = {}) {
       pinnedSessions.push(session);
       continue;
     }
-    if (session.isProjectless) {
+    if (session.isProjectless || isDocumentsCodexSession(session)) {
       projectlessSessions.push(session);
       continue;
     }
 
     const project = String(session.cwd || '');
+    if (!sidebarProjectIds.has(project)) continue;
     if (!groups.has(project)) groups.set(project, []);
     groups.get(project).push(session);
   }
@@ -252,6 +263,17 @@ function messageLineCount(message) {
   return message ? String(message).split('\n').length + 1 : 0;
 }
 
+function anchorIndexForSelection(items, selectedIndex) {
+  if (
+    selectedIndex > 0 &&
+    items[selectedIndex]?.kind === 'session' &&
+    items[selectedIndex - 1]?.kind === 'project'
+  ) {
+    return selectedIndex - 1;
+  }
+  return selectedIndex;
+}
+
 function computeViewport(items, selectedIndex, scrollTop = 0, terminalRows = terminalSize().rows, message = '') {
   const headerRows = menuHeader('recent').length;
   const reservedRows = headerRows + messageLineCount(message) + 1;
@@ -259,11 +281,13 @@ function computeViewport(items, selectedIndex, scrollTop = 0, terminalRows = ter
   const contentRows = Math.max(1, viewportRows - 2);
   const maxScrollTop = Math.max(0, items.length - contentRows);
   let nextScrollTop = Math.max(0, Math.min(scrollTop, maxScrollTop));
+  const anchorIndex = anchorIndexForSelection(items, selectedIndex);
 
-  if (selectedIndex < nextScrollTop) nextScrollTop = selectedIndex;
+  if (anchorIndex < nextScrollTop) nextScrollTop = anchorIndex;
   if (selectedIndex >= nextScrollTop + contentRows) {
     nextScrollTop = selectedIndex - contentRows + 1;
   }
+  if (anchorIndex < nextScrollTop) nextScrollTop = anchorIndex;
   nextScrollTop = Math.max(0, Math.min(nextScrollTop, maxScrollTop));
 
   const visibleItems = items.slice(nextScrollTop, nextScrollTop + contentRows);
@@ -532,6 +556,8 @@ module.exports = {
   buildMenuItemsFromSessions,
   sidebarOrderedRows,
   chronologicalRows,
+  isDocumentsCodexSession,
+  anchorIndexForSelection,
   rowText,
   trimOneLine,
   uniqueMarkdownPath,
