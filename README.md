@@ -1,66 +1,82 @@
 # ChatExporter
 
-ChatExporter is a small collection of Tampermonkey userscripts for exporting web AI chat sessions to Obsidian-friendly Markdown.
+Export AI conversations to Obsidian-friendly Markdown.
 
-The repository currently contains two Tampermonkey scripts and one local Codex-export core:
+ChatExporter has two parts:
 
-- `ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js` — adds an export button to ChatGPT pages and exports the currently opened conversation as Markdown. It prefers ChatGPT's conversation API when available, falls back to DOM parsing, auto-scrolls upward to load long chats, and attempts to include visible Canvas documents.
-- `Gemini Export Current Chat to Markdown-0.9.user.js` — adds an export button to Gemini pages and exports the current chat as Markdown. It also exposes `window.exportAllGeminiChats()` for batch-style export of visible sidebar chats.
-- `codex_session_exporter.js` — core parser/renderer for local Codex JSONL session logs. It exports only visible user/assistant message text, intentionally skips tool calls and tool outputs, and reads Codex thread names from `~/.codex/session_index.jsonl` when available.
-- `exportcodex` — terminal UI for choosing Codex sessions with arrow keys and exporting them through `codex_session_exporter.js`.
+1. **Tampermonkey userscripts** for exporting chats from the ChatGPT and Gemini web apps.
+2. **`exportcodex`**, a terminal UI for exporting local Codex sessions without hunting for JSONL files by hand.
+
+All exporters format conversations as Obsidian callouts, with user prompts as questions and assistant replies as notes.
+
+## Contents
+
+| File | Purpose |
+| --- | --- |
+| `ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js` | Tampermonkey script for ChatGPT conversations. |
+| `Gemini Export Current Chat to Markdown-0.9.user.js` | Tampermonkey script for Gemini conversations. |
+| `exportcodex` | Interactive terminal picker for local Codex sessions. |
+| `codex_session_exporter.js` | Core Codex JSONL parser and Markdown renderer used by `exportcodex`. |
 
 ## Output format
 
-Exports are structured for Obsidian callouts:
-
 ```markdown
+# Conversation title
+
+- Exported from ChatGPT
+- Export time: ...
+
 > [!question]+ User
-> User prompt text...
+> User prompt...
 
 > [!note]+ ChatGPT
-> Assistant response text...
+> Assistant response...
 ```
 
-Gemini exports use `Gemini` as the assistant callout label. ChatGPT Canvas content, when detected, is exported as additional callouts.
+Codex exports use `Codex` as the assistant label and include Codex session metadata.
 
-Codex exports use `Codex` as the assistant callout label and include session metadata near the top:
+## Tampermonkey scripts
 
-```markdown
-# Session title
+Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/), then import or paste one of the `.user.js` files.
 
-- Exported from Codex
-- Export time: ...
-- Session ID: ...
-- Workspace: ...
+Supported sites:
+
+- ChatGPT: `https://chatgpt.com/*`, `https://chat.openai.com/*`
+- Gemini: `https://gemini.google.com/*`
+
+After installation, open a conversation and use the floating export button to download Markdown.
+
+## exportcodex
+
+Run:
+
+```bash
+exportcodex
 ```
 
-## Installation
+The TUI lists recent Codex sessions, supports arrow-key navigation, and exports the selected session to a Markdown file. It exports visible user/assistant text only; tool calls and tool outputs are intentionally omitted.
 
-1. Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/).
-2. Open the `.user.js` file you want to use.
-3. Copy the script into a new Tampermonkey userscript, or import it directly if your browser/userscript manager supports local file installation.
-4. Visit the supported site:
-   - ChatGPT: `https://chatgpt.com/*` or `https://chat.openai.com/*`
-   - Gemini: `https://gemini.google.com/*`
-5. Click the floating export button to download a `.md` file.
+If you have not installed it globally, run it from the repository:
 
-## Notes
-
-- These scripts depend on the current web DOM/API structure of ChatGPT and Gemini, so selectors may need updates when the sites change.
-- Long chats are auto-scrolled before export to give the page a chance to load older messages.
-- Exported filenames are sanitized from the detected chat title.
-- Codex JSONL exports can be run through `./exportcodex`. It lists the recent 20 unarchived sessions plus `more` and `exit`; `more` switches to all unarchived sessions. After each export it returns to the session list until `exit` is selected.
+```bash
+./exportcodex
+```
 
 ## Development
 
-This project is intentionally lightweight: there is no build step and no package manager setup. Edit the userscript files directly, then reload/reinstall them in Tampermonkey for manual testing.
+This project is intentionally lightweight: no build step, no bundler, no package manager setup.
 
-For a basic syntax check, run:
+Run checks:
 
 ```bash
 node --check "ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js"
 node --check "Gemini Export Current Chat to Markdown-0.9.user.js"
 node --check codex_session_exporter.js
 node --check exportcodex
+node tests/chatgpt-exporter.test.js
 node tests/codex-session-exporter.test.js
 ```
+
+## License
+
+MIT
