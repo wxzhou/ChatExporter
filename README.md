@@ -2,10 +2,11 @@
 
 ChatExporter is a small collection of Tampermonkey userscripts for exporting web AI chat sessions to Obsidian-friendly Markdown.
 
-The repository currently contains two scripts:
+The repository currently contains two Tampermonkey scripts and one local Codex-export core:
 
 - `ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js` — adds an export button to ChatGPT pages and exports the currently opened conversation as Markdown. It prefers ChatGPT's conversation API when available, falls back to DOM parsing, auto-scrolls upward to load long chats, and attempts to include visible Canvas documents.
 - `Gemini Export Current Chat to Markdown-0.9.user.js` — adds an export button to Gemini pages and exports the current chat as Markdown. It also exposes `window.exportAllGeminiChats()` for batch-style export of visible sidebar chats.
+- `codex_session_exporter.js` — core parser/renderer for local Codex JSONL session logs. It exports only visible user/assistant message text and intentionally skips tool calls and tool outputs.
 
 ## Output format
 
@@ -20,6 +21,17 @@ Exports are structured for Obsidian callouts:
 ```
 
 Gemini exports use `Gemini` as the assistant callout label. ChatGPT Canvas content, when detected, is exported as additional callouts.
+
+Codex exports use `Codex` as the assistant callout label and include session metadata near the top:
+
+```markdown
+# Session title
+
+- Exported from Codex
+- Export time: ...
+- Session ID: ...
+- Workspace: ...
+```
 
 ## Installation
 
@@ -36,6 +48,7 @@ Gemini exports use `Gemini` as the assistant callout label. ChatGPT Canvas conte
 - These scripts depend on the current web DOM/API structure of ChatGPT and Gemini, so selectors may need updates when the sites change.
 - Long chats are auto-scrolled before export to give the page a chance to load older messages.
 - Exported filenames are sanitized from the detected chat title.
+- Codex JSONL exports are currently a core implementation only. The planned terminal UI will discover recent sessions, let you choose one, and prompt for the target directory.
 
 ## Development
 
@@ -46,4 +59,6 @@ For a basic syntax check, run:
 ```bash
 node --check "ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js"
 node --check "Gemini Export Current Chat to Markdown-0.9.user.js"
+node --check codex_session_exporter.js
+node tests/codex-session-exporter.test.js
 ```
