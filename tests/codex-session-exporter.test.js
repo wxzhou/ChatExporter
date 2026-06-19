@@ -2,6 +2,9 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const exporter = require('../codex_session_exporter');
 
 function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
@@ -51,6 +54,46 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
     { role: 'user', content: '# A/B: C? D* E\nmore' },
   ], {});
   assert.strictEqual(title, 'A B C D E');
+})();
+
+(function prefersThreadNameFromSessionIndex() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-session-exporter-'));
+  const indexPath = path.join(dir, 'session_index.jsonl');
+  fs.writeFileSync(indexPath, [
+    JSON.stringify({ id: 'session-1', thread_name: '旧标题', updated_at: '2026-06-18T00:00:00Z' }),
+    JSON.stringify({ id: 'session-1', thread_name: '评估正刊故事线', updated_at: '2026-06-19T00:00:00Z' }),
+  ].join('\n'), 'utf8');
+
+  const parsed = exporter.parseCodexJsonlText([
+    line('session_meta', { id: 'session-1', cwd: '/tmp/work' }),
+    line('event_msg', { type: 'user_message', message: '第一个很长的问题开头' }),
+  ].join('\n'));
+  exporter.applySessionIndexTitle(parsed, { sessionIndexPath: indexPath });
+
+  assert.strictEqual(parsed.meta.title, '评估正刊故事线');
+  assert.strictEqual(exporter.deriveTitle(parsed.messages, parsed.meta), '评估正刊故事线');
+})();
+
+(function writesTitleNamedMarkdownWhenOutputIsDirectory() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-session-exporter-'));
+  const inputPath = path.join(dir, 'rollout-session-1.jsonl');
+  const indexPath = path.join(dir, 'session_index.jsonl');
+  fs.writeFileSync(indexPath, JSON.stringify({
+    id: 'session-1',
+    thread_name: '评估正刊故事线',
+    updated_at: '2026-06-19T00:00:00Z',
+  }) + '\n', 'utf8');
+  fs.writeFileSync(inputPath, [
+    line('session_meta', { id: 'session-1', cwd: '/tmp/work' }),
+    line('event_msg', { type: 'user_message', message: '第一个很长的问题开头' }),
+    line('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '回答' }] }),
+  ].join('\n'), 'utf8');
+
+  const result = exporter.exportSessionFileToMarkdown(inputPath, dir, { sessionIndexPath: indexPath, exportTime: 'now' });
+
+  assert.strictEqual(path.basename(result.outputPath), '评估正刊故事线.md');
+  assert(fs.existsSync(result.outputPath));
+  assert(fs.readFileSync(result.outputPath, 'utf8').startsWith('# 评估正刊故事线\n'));
 })();
 
 console.log('codex-session-exporter regression tests passed');

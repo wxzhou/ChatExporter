@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 
 const DEFAULT_SESSIONS_ROOT = path.join(os.homedir(), '.codex', 'sessions');
+const DEFAULT_SESSION_INDEX_PATH = path.join(os.homedir(), '.codex', 'session_index.jsonl');
 const DEFAULT_TITLE = 'Codex Session';
 
 function normalizeText(text) {
@@ -124,6 +125,7 @@ function parseCodexJsonlLines(lines) {
   const messages = [];
   const meta = {
     id: '',
+    title: '',
     cwd: '',
     source: '',
     originator: '',
@@ -181,7 +183,50 @@ function parseCodexJsonlText(text) {
   return parseCodexJsonlLines(String(text || '').split(/\n/));
 }
 
+function readSessionTitleFromIndex(sessionId, indexPath = DEFAULT_SESSION_INDEX_PATH) {
+  if (!sessionId || !indexPath) return '';
+  if (!fs.existsSync(indexPath)) return '';
+
+  let bestTitle = '';
+  let bestUpdatedAt = '';
+  const lines = fs.readFileSync(indexPath, 'utf8').split(/\n/);
+
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch (_) {
+      continue;
+    }
+
+    if (String(row.id || '') !== String(sessionId)) continue;
+    const title = normalizeText(row.thread_name || row.title || row.name || '');
+    if (!title) continue;
+
+    const updatedAt = String(row.updated_at || row.updatedAt || '');
+    if (!bestTitle || updatedAt >= bestUpdatedAt) {
+      bestTitle = title;
+      bestUpdatedAt = updatedAt;
+    }
+  }
+
+  return bestTitle;
+}
+
+function applySessionIndexTitle(parsed, options = {}) {
+  if (!parsed || !parsed.meta || parsed.meta.title) return parsed;
+  const indexPath = options.sessionIndexPath === false
+    ? ''
+    : (options.sessionIndexPath || DEFAULT_SESSION_INDEX_PATH);
+  const title = readSessionTitleFromIndex(parsed.meta.id, indexPath);
+  if (title) parsed.meta.title = title;
+  return parsed;
+}
+
 function deriveTitle(messages, meta = {}) {
+  if (meta.title) return sanitizeFilename(meta.title, 80);
+
   const firstUser = (messages || []).find(m => m.role === 'user' && m.content);
   const base = firstUser
     ? firstUser.content.split('\n').find(Boolean) || firstUser.content
@@ -190,6 +235,27 @@ function deriveTitle(messages, meta = {}) {
       : DEFAULT_TITLE;
 
   return sanitizeFilename(base.replace(/^#+\s*/, ''), 80);
+}
+
+function resolveOutputPath(outputPath, title) {
+  const target = String(outputPath || '').trim();
+  if (!target) throw new Error('outputPath is required');
+
+  let stat = null;
+  try {
+    stat = fs.statSync(target);
+  } catch (_) {}
+
+  const looksLikeDirectory =
+    stat?.isDirectory?.() ||
+    target.endsWith(path.sep) ||
+    path.extname(target) === '';
+
+  if (looksLikeDirectory) {
+    return path.join(target, `${sanitizeFilename(title)}.md`);
+  }
+
+  return target;
 }
 
 function buildMarkdown(messages, title, meta = {}, options = {}) {
@@ -252,21 +318,22 @@ function findSessionFileById(sessionId, sessionsRoot = DEFAULT_SESSIONS_ROOT) {
   return candidates[0].path;
 }
 
-function readSessionFile(filePath) {
+function readSessionFile(filePath, options = {}) {
   const text = fs.readFileSync(filePath, 'utf8');
-  return parseCodexJsonlText(text);
+  return applySessionIndexTitle(parseCodexJsonlText(text), options);
 }
 
 function exportSessionFileToMarkdown(filePath, outputPath, options = {}) {
-  const parsed = readSessionFile(filePath);
+  const parsed = readSessionFile(filePath, options);
   const title = options.title || deriveTitle(parsed.messages, parsed.meta);
   const markdown = buildMarkdown(parsed.messages, title, parsed.meta, options);
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, markdown, 'utf8');
+  const resolvedOutputPath = resolveOutputPath(outputPath, title);
+  fs.mkdirSync(path.dirname(resolvedOutputPath), { recursive: true });
+  fs.writeFileSync(resolvedOutputPath, markdown, 'utf8');
   return {
     ...parsed,
     title,
-    outputPath,
+    outputPath: resolvedOutputPath,
     markdown,
     messageCount: parsed.messages.length,
   };
@@ -292,7 +359,7 @@ function parseCliArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`Usage:\n  node codex_session_exporter.js --session-id <uuid> --output <file.md>\n  node codex_session_exporter.js --input <session.jsonl> --output <file.md>\n\nExports only user/assistant visible text. Tool calls and tool outputs are ignored.`);
+  console.log(`Usage:\n  node codex_session_exporter.js --session-id <uuid> --output <file-or-directory>\n  node codex_session_exporter.js --input <session.jsonl> --output <file-or-directory>\n\nIf --output is a directory, the Markdown filename is derived from the Codex thread title.\nExports only user/assistant visible text. Tool calls and tool outputs are ignored.`);
 }
 
 function main(argv = process.argv.slice(2)) {
@@ -323,6 +390,7 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_SESSIONS_ROOT,
+  DEFAULT_SESSION_INDEX_PATH,
   normalizeText,
   sanitizeFilename,
   extractTextDeep,
@@ -330,8 +398,11 @@ module.exports = {
   normalizeMessageSequence,
   parseCodexJsonlLines,
   parseCodexJsonlText,
+  readSessionTitleFromIndex,
+  applySessionIndexTitle,
   deriveTitle,
   buildMarkdown,
+  resolveOutputPath,
   findSessionFileById,
   readSessionFile,
   exportSessionFileToMarkdown,

@@ -6,7 +6,7 @@ The repository currently contains two Tampermonkey scripts and one local Codex-e
 
 - `ChatGPT Export Conversation to Obsidian Markdown-0.3.0.user.js` — adds an export button to ChatGPT pages and exports the currently opened conversation as Markdown. It prefers ChatGPT's conversation API when available, falls back to DOM parsing, auto-scrolls upward to load long chats, and attempts to include visible Canvas documents.
 - `Gemini Export Current Chat to Markdown-0.9.user.js` — adds an export button to Gemini pages and exports the current chat as Markdown. It also exposes `window.exportAllGeminiChats()` for batch-style export of visible sidebar chats.
-- `codex_session_exporter.js` — core parser/renderer for local Codex JSONL session logs. It exports only visible user/assistant message text and intentionally skips tool calls and tool outputs.
+- `codex_session_exporter.js` — core parser/renderer for local Codex JSONL session logs. It exports only visible user/assistant message text, intentionally skips tool calls and tool outputs, and reads Codex thread names from `~/.codex/session_index.jsonl` when available.
 
 ## Output format
 
@@ -48,7 +48,7 @@ Codex exports use `Codex` as the assistant callout label and include session met
 - These scripts depend on the current web DOM/API structure of ChatGPT and Gemini, so selectors may need updates when the sites change.
 - Long chats are auto-scrolled before export to give the page a chance to load older messages.
 - Exported filenames are sanitized from the detected chat title.
-- Codex JSONL exports are currently a core implementation only. The planned terminal UI will discover recent sessions, let you choose one, and prompt for the target directory.
+- Codex JSONL exports are currently a core implementation only. The planned terminal UI will discover recent sessions, let you choose one, and prompt for the target directory. When the output target is a directory, the Markdown filename is derived from the Codex thread title.
 
 ## Development
 
