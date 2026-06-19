@@ -72,6 +72,42 @@ function uniqueMarkdownPath(dir, title) {
   throw new Error(`Too many existing files named like ${base}.md in ${dir}`);
 }
 
+function uniqueExplicitMarkdownPath(filePath) {
+  if (!fs.existsSync(filePath)) return filePath;
+
+  const dir = path.dirname(filePath);
+  const ext = path.extname(filePath);
+  const base = path.basename(filePath, ext);
+  for (let i = 1; i < 1000; i++) {
+    const candidate = path.join(dir, `${base} (${i})${ext || '.md'}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+
+  throw new Error(`Too many existing files named like ${path.basename(filePath)} in ${dir}`);
+}
+
+function normalizeInputPath(inputPath) {
+  const raw = String(inputPath || '').trim();
+  const unescaped = raw.replace(/\\(.)/g, '$1');
+  return unescaped.replace(/^~(?=$|\/)/, process.env.HOME || '~');
+}
+
+function resolveOutputTarget(inputPath, title) {
+  const normalized = normalizeInputPath(inputPath);
+  const target = path.resolve(normalized);
+  if (path.extname(target).toLowerCase() === '.md') {
+    return {
+      outputDir: path.dirname(target),
+      outputPath: uniqueExplicitMarkdownPath(target),
+    };
+  }
+
+  return {
+    outputDir: target,
+    outputPath: uniqueMarkdownPath(target, title),
+  };
+}
+
 function rawSessionsForMode(mode) {
   return mode === 'all'
     ? exporter.listCodexSessions({ includeArchived: false })
@@ -474,10 +510,9 @@ async function exportSelectedSession(session, state) {
 
   const defaultDir = state.lastOutputDir || path.join(process.cwd(), 'test-exports');
   const outputDirInput = await ask('Output directory', defaultDir);
-  const outputDir = path.resolve(outputDirInput.replace(/^~(?=$|\/)/, process.env.HOME || '~'));
+  const { outputDir, outputPath } = resolveOutputTarget(outputDirInput, session.title);
   fs.mkdirSync(outputDir, { recursive: true });
 
-  const outputPath = uniqueMarkdownPath(outputDir, session.title);
   const sessionFile = getSessionFile(session);
   const result = exporter.exportSessionFileToMarkdown(sessionFile, outputPath, {
     title: session.title,
@@ -561,5 +596,8 @@ module.exports = {
   rowText,
   trimOneLine,
   uniqueMarkdownPath,
+  uniqueExplicitMarkdownPath,
+  normalizeInputPath,
+  resolveOutputTarget,
   sessionDisplayTitle,
 };

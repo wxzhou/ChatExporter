@@ -212,6 +212,10 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exportcodex-'));
   fs.writeFileSync(path.join(dir, '标题.md'), 'old', 'utf8');
   assert.strictEqual(path.basename(tui.uniqueMarkdownPath(dir, '标题')), '标题 (1).md');
+  assert.strictEqual(tui.normalizeInputPath('/Users/zwx/Library/Mobile\\ Documents/iCloud\\~md\\~obsidian'), '/Users/zwx/Library/Mobile Documents/iCloud~md~obsidian');
+  assert.strictEqual(tui.normalizeInputPath('~/Desktop/Test\\ Folder'), path.join(os.homedir(), 'Desktop/Test Folder'));
+  assert.strictEqual(tui.resolveOutputTarget('/tmp/out.md', '标题').outputPath, '/tmp/out.md');
+  assert.strictEqual(tui.resolveOutputTarget('/tmp/export-dir', '标题').outputPath, '/tmp/export-dir/标题.md');
   assert.strictEqual(tui.trimOneLine('a\n  b', 10), 'a b');
   assert.strictEqual(tui.projectTitle('/Users/zwx/Programming/ChatExporter'), 'ChatExporter');
   assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '短标题', titleSource: 'sqlite' }), '短标题');
