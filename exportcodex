@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const readline = require('readline');
+const exporter = require('./codex_session_exporter');
+
+const STATE_PATH = path.join(__dirname, '.exportcodex-state.json');
+const RECENT_LIMIT = 20;
+
+function loadState() {
+  try {
+    return JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveState(state) {
+  fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2) + '\n', 'utf8');
+}
+
+function trimOneLine(text, maxLen = 76) {
+  const clean = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
+}
+
+function getSessionFile(session) {
+  if (session.rolloutPath && fs.existsSync(session.rolloutPath)) return session.rolloutPath;
+  return exporter.findSessionFileById(session.id);
+}
+
+function uniqueMarkdownPath(dir, title) {
+  const base = exporter.sanitizeFilename(title || exporter.DEFAULT_TITLE || 'Codex Session');
+  let candidate = path.join(dir, `${base}.md`);
+  if (!fs.existsSync(candidate)) return candidate;
+
+  for (let i = 1; i < 1000; i++) {
+    candidate = path.join(dir, `${base} (${i}).md`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+
+  throw new Error(`Too many existing files named like ${base}.md in ${dir}`);
+}
+
+function buildMenuItems(mode) {
+  const sessions = mode === 'all'
+    ? exporter.listCodexSessions({ includeArchived: false })
+    : exporter.listCodexSessions({ includeArchived: false, limit: RECENT_LIMIT });
+
+  const items = sessions.map(session => ({
+    kind: 'session',
+    session,
+    label: `${trimOneLine(session.title, 64)}  ${exporter.formatSessionDate(session)}`,
+    hint: session.cwd ? trimOneLine(session.cwd, 92) : session.id,
+  }));
+
+  if (mode === 'all') {
+    items.push({ kind: 'recent', label: '← recent', hint: `Back to recent ${RECENT_LIMIT} sessions` });
+  } else {
+    items.push({ kind: 'more', label: 'more', hint: 'Show all unarchived sessions' });
+  }
+  items.push({ kind: 'exit', label: 'exit', hint: 'Quit exportcodex' });
+  return items;
+}
+
+function renderMenu(items, selected, mode, message = '') {
+  process.stdout.write('\x1Bc');
+  console.log('exportcodex — Codex session Markdown exporter');
+  console.log(mode === 'all' ? 'All unarchived sessions' : `Recent ${RECENT_LIMIT} unarchived sessions`);
+  console.log('Use ↑/↓, Enter to select, q to exit.\n');
+
+  items.forEach((item, i) => {
+    const marker = i === selected ? '›' : ' ';
+    const label = item.kind === 'session' ? item.label : `[${item.label}]`;
+    console.log(`${marker} ${label}`);
+    if (item.hint) console.log(`  ${item.hint}`);
+  });
+
+  if (message) console.log(`\n${message}`);
+}
+
+function selectMenuItem(items, mode, message = '') {
+  return new Promise(resolve => {
+    let selected = 0;
+    renderMenu(items, selected, mode, message);
+
+    readline.emitKeypressEvents(process.stdin);
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    process.stdin.resume();
+
+    function cleanup() {
+      process.stdin.removeListener('keypress', onKeypress);
+      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+      process.stdin.pause();
+    }
+
+    function onKeypress(_str, key = {}) {
+      if (key.name === 'up') selected = (selected - 1 + items.length) % items.length;
+      else if (key.name === 'down') selected = (selected + 1) % items.length;
+      else if (key.name === 'return') {
+        cleanup();
+        resolve(items[selected]);
+        return;
+      } else if (key.name === 'q' || (key.ctrl && key.name === 'c')) {
+        cleanup();
+        resolve({ kind: 'exit', label: 'exit' });
+        return;
+      }
+      renderMenu(items, selected, mode, message);
+    }
+
+    process.stdin.on('keypress', onKeypress);
+  });
+}
+
+function ask(question, defaultValue = '') {
+  return new Promise(resolve => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const prompt = defaultValue ? `${question} [${defaultValue}]: ` : `${question}: `;
+    rl.question(prompt, answer => {
+      rl.close();
+      resolve((answer || defaultValue || '').trim());
+    });
+  });
+}
+
+async function exportSelectedSession(session, state) {
+  process.stdout.write('\x1Bc');
+  console.log(`Selected: ${session.title}`);
+  console.log(`Session:  ${session.id}`);
+  if (session.cwd) console.log(`Workspace: ${session.cwd}`);
+  console.log('');
+
+  const defaultDir = state.lastOutputDir || path.join(process.cwd(), 'test-exports');
+  const outputDirInput = await ask('Output directory', defaultDir);
+  const outputDir = path.resolve(outputDirInput.replace(/^~(?=$|\/)/, process.env.HOME || '~'));
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const outputPath = uniqueMarkdownPath(outputDir, session.title);
+  const sessionFile = getSessionFile(session);
+  const result = exporter.exportSessionFileToMarkdown(sessionFile, outputPath, {
+    title: session.title,
+  });
+
+  state.lastOutputDir = outputDir;
+  saveState(state);
+
+  console.log(`\nExported ${result.messageCount} messages:`);
+  console.log(result.outputPath);
+  await ask('\nPress Enter to return to the session list', '');
+  return `Saved: ${result.outputPath}`;
+}
+
+async function main() {
+  const state = loadState();
+  let mode = 'recent';
+  let message = '';
+
+  while (true) {
+    const items = buildMenuItems(mode);
+    if (!items.length) {
+      console.error('No Codex sessions found.');
+      process.exitCode = 1;
+      return;
+    }
+
+    const item = await selectMenuItem(items, mode, message);
+    message = '';
+
+    if (item.kind === 'exit') return;
+    if (item.kind === 'more') {
+      mode = 'all';
+      continue;
+    }
+    if (item.kind === 'recent') {
+      mode = 'recent';
+      continue;
+    }
+    if (item.kind === 'session') {
+      try {
+        message = await exportSelectedSession(item.session, state);
+      } catch (err) {
+        message = `Error: ${err.message}`;
+      }
+    }
+  }
+}
+
+if (require.main === module) {
+  main().catch(err => {
+    console.error(`Error: ${err.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  buildMenuItems,
+  trimOneLine,
+  uniqueMarkdownPath,
+};

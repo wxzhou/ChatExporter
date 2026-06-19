@@ -4,9 +4,12 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const childProcess = require('child_process');
 
 const DEFAULT_SESSIONS_ROOT = path.join(os.homedir(), '.codex', 'sessions');
 const DEFAULT_SESSION_INDEX_PATH = path.join(os.homedir(), '.codex', 'session_index.jsonl');
+const DEFAULT_SQLITE_STATE_PATH = path.join(os.homedir(), '.codex', 'state_5.sqlite');
+const FALLBACK_SQLITE_STATE_PATH = path.join(os.homedir(), '.codex', 'sqlite', 'state_5.sqlite');
 const DEFAULT_TITLE = 'Codex Session';
 
 function normalizeText(text) {
@@ -224,6 +227,109 @@ function applySessionIndexTitle(parsed, options = {}) {
   return parsed;
 }
 
+function parseSessionIndexText(text) {
+  const byId = new Map();
+
+  for (const line of String(text || '').split(/\n/)) {
+    if (!line.trim()) continue;
+
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch (_) {
+      continue;
+    }
+
+    const id = String(row.id || '').trim();
+    if (!id) continue;
+
+    const title = normalizeText(row.thread_name || row.title || row.name || '') || id;
+    const updatedAt = String(row.updated_at || row.updatedAt || '');
+    const existing = byId.get(id);
+
+    if (!existing || updatedAt >= existing.updatedAt) {
+      byId.set(id, {
+        id,
+        title,
+        updatedAt,
+        updatedAtMs: Date.parse(updatedAt) || 0,
+        rolloutPath: '',
+        cwd: '',
+        archived: false,
+      });
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
+function listSessionsFromIndex(options = {}) {
+  const indexPath = options.sessionIndexPath || DEFAULT_SESSION_INDEX_PATH;
+  if (!fs.existsSync(indexPath)) return [];
+
+  let sessions = parseSessionIndexText(fs.readFileSync(indexPath, 'utf8'));
+  if (Number.isFinite(options.limit)) sessions = sessions.slice(0, Math.max(0, Number(options.limit)));
+  return sessions;
+}
+
+function listSessionsFromSqlite(options = {}) {
+  const sqlitePath = options.sqlitePath ||
+    (fs.existsSync(DEFAULT_SQLITE_STATE_PATH) ? DEFAULT_SQLITE_STATE_PATH : FALLBACK_SQLITE_STATE_PATH);
+  if (!fs.existsSync(sqlitePath)) return [];
+
+  const includeArchived = Boolean(options.includeArchived);
+  const limit = Number.isFinite(options.limit) ? Math.max(0, Number(options.limit)) : null;
+  const where = includeArchived ? '' : 'where archived = 0';
+  const limitClause = limit == null ? '' : ` limit ${limit}`;
+  const sql = `select id, title, updated_at, updated_at_ms, archived, rollout_path, cwd from threads ${where} order by updated_at desc, id desc${limitClause};`;
+
+  let rows;
+  try {
+    const stdout = childProcess.execFileSync('sqlite3', ['-json', sqlitePath, sql], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    rows = stdout.trim() ? JSON.parse(stdout) : [];
+  } catch (_) {
+    return [];
+  }
+
+  return rows.map(row => ({
+    id: String(row.id || ''),
+    title: normalizeText(row.title || '') || String(row.id || DEFAULT_TITLE),
+    updatedAt: row.updated_at_ms
+      ? new Date(Number(row.updated_at_ms)).toISOString()
+      : row.updated_at
+        ? new Date(Number(row.updated_at) * 1000).toISOString()
+        : '',
+    updatedAtMs: Number(row.updated_at_ms || (row.updated_at ? Number(row.updated_at) * 1000 : 0)),
+    archived: Boolean(row.archived),
+    rolloutPath: String(row.rollout_path || ''),
+    cwd: String(row.cwd || ''),
+  })).filter(row => row.id);
+}
+
+function listCodexSessions(options = {}) {
+  const sessions = listSessionsFromSqlite(options);
+  if (sessions.length) return sessions;
+  return listSessionsFromIndex(options);
+}
+
+function formatSessionDate(session) {
+  const d = session?.updatedAtMs ? new Date(session.updatedAtMs) : new Date(session?.updatedAt || '');
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString();
+}
+
+function formatSessionLabel(session, maxTitleLen = 60) {
+  const title = sanitizeFilename(session?.title || session?.id || DEFAULT_TITLE, maxTitleLen);
+  const when = formatSessionDate(session);
+  return when ? `${title} — ${when}` : title;
+}
+
 function deriveTitle(messages, meta = {}) {
   if (meta.title) return sanitizeFilename(meta.title, 80);
 
@@ -391,6 +497,8 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_SESSIONS_ROOT,
   DEFAULT_SESSION_INDEX_PATH,
+  DEFAULT_SQLITE_STATE_PATH,
+  FALLBACK_SQLITE_STATE_PATH,
   normalizeText,
   sanitizeFilename,
   extractTextDeep,
@@ -399,6 +507,12 @@ module.exports = {
   parseCodexJsonlLines,
   parseCodexJsonlText,
   readSessionTitleFromIndex,
+  parseSessionIndexText,
+  listSessionsFromIndex,
+  listSessionsFromSqlite,
+  listCodexSessions,
+  formatSessionDate,
+  formatSessionLabel,
   applySessionIndexTitle,
   deriveTitle,
   buildMarkdown,

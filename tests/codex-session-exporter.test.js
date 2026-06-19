@@ -96,4 +96,21 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert(fs.readFileSync(result.outputPath, 'utf8').startsWith('# 评估正刊故事线\n'));
 })();
 
+(function parsesSessionIndexAndBuildsRecentMenuItems() {
+  const sessions = exporter.parseSessionIndexText([
+    JSON.stringify({ id: 'a', thread_name: 'old title', updated_at: '2026-06-18T00:00:00Z' }),
+    JSON.stringify({ id: 'a', thread_name: 'new title', updated_at: '2026-06-19T00:00:00Z' }),
+    JSON.stringify({ id: 'b', thread_name: 'second', updated_at: '2026-06-17T00:00:00Z' }),
+  ].join('\n'));
+  assert.deepStrictEqual(sessions.map(s => `${s.id}:${s.title}`), ['a:new title', 'b:second']);
+})();
+
+(function tuiHelpersAvoidOverwritingExistingMarkdown() {
+  const tui = require('../exportcodex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exportcodex-'));
+  fs.writeFileSync(path.join(dir, '标题.md'), 'old', 'utf8');
+  assert.strictEqual(path.basename(tui.uniqueMarkdownPath(dir, '标题')), '标题 (1).md');
+  assert.strictEqual(tui.trimOneLine('a\n  b', 10), 'a b');
+})();
+
 console.log('codex-session-exporter regression tests passed');
