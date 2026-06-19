@@ -8,6 +8,13 @@ const exporter = require('./codex_session_exporter');
 
 const STATE_PATH = path.join(__dirname, '.exportcodex-state.json');
 const RECENT_LIMIT = 20;
+const ANSI = {
+  clear: '\x1b[2J\x1b[H',
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  inverse: '\x1b[7m',
+};
 
 function loadState() {
   try {
@@ -28,13 +35,38 @@ function trimOneLine(text, maxLen = 76) {
   return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
 }
 
+function projectTitle(cwd) {
+  const clean = String(cwd || '').replace(/\/$/, '');
+  if (!clean) return 'No project';
+  return path.basename(clean) || clean;
+}
+
+function sessionDisplayTitle(session) {
+  const title = String(session?.title || '').trim();
+  if (!title) return `未命名 session (${String(session?.id || '').slice(0, 8)})`;
+  if (session.titleSource === 'index') return trimOneLine(title, 56);
+
+  // SQLite's thread title is often just the first user prompt before Codex has
+  // a human-readable thread name. Keep the picker readable by not dumping those
+  // prompts into the menu.
+  const looksLikePrompt =
+    title.length > 42 ||
+    title.includes('\n') ||
+    title.includes('/Users/') ||
+    /[。？?；;]/.test(title);
+
+  return looksLikePrompt
+    ? `未命名 session (${String(session?.id || '').slice(0, 8)})`
+    : trimOneLine(title, 56);
+}
+
 function getSessionFile(session) {
   if (session.rolloutPath && fs.existsSync(session.rolloutPath)) return session.rolloutPath;
   return exporter.findSessionFileById(session.id);
 }
 
 function uniqueMarkdownPath(dir, title) {
-  const base = exporter.sanitizeFilename(title || exporter.DEFAULT_TITLE || 'Codex Session');
+  const base = exporter.sanitizeFilename(title || 'Codex Session');
   let candidate = path.join(dir, `${base}.md`);
   if (!fs.existsSync(candidate)) return candidate;
 
@@ -46,74 +78,132 @@ function uniqueMarkdownPath(dir, title) {
   throw new Error(`Too many existing files named like ${base}.md in ${dir}`);
 }
 
-function buildMenuItems(mode) {
-  const sessions = mode === 'all'
+function rawSessionsForMode(mode) {
+  return mode === 'all'
     ? exporter.listCodexSessions({ includeArchived: false })
     : exporter.listCodexSessions({ includeArchived: false, limit: RECENT_LIMIT });
-
-  const items = sessions.map(session => ({
-    kind: 'session',
-    session,
-    label: `${trimOneLine(session.title, 64)}  ${exporter.formatSessionDate(session)}`,
-    hint: session.cwd ? trimOneLine(session.cwd, 92) : session.id,
-  }));
-
-  if (mode === 'all') {
-    items.push({ kind: 'recent', label: '← recent', hint: `Back to recent ${RECENT_LIMIT} sessions` });
-  } else {
-    items.push({ kind: 'more', label: 'more', hint: 'Show all unarchived sessions' });
-  }
-  items.push({ kind: 'exit', label: 'exit', hint: 'Quit exportcodex' });
-  return items;
 }
 
-function renderMenu(items, selected, mode, message = '') {
-  process.stdout.write('\x1Bc');
-  console.log('exportcodex — Codex session Markdown exporter');
-  console.log(mode === 'all' ? 'All unarchived sessions' : `Recent ${RECENT_LIMIT} unarchived sessions`);
-  console.log('Use ↑/↓, Enter to select, q to exit.\n');
+function buildMenuItems(mode) {
+  const sessions = rawSessionsForMode(mode);
+  const rows = [];
+  const groups = new Map();
 
-  items.forEach((item, i) => {
-    const marker = i === selected ? '›' : ' ';
-    const label = item.kind === 'session' ? item.label : `[${item.label}]`;
-    console.log(`${marker} ${label}`);
-    if (item.hint) console.log(`  ${item.hint}`);
+  for (const session of sessions) {
+    const project = projectTitle(session.cwd);
+    if (!groups.has(project)) {
+      groups.set(project, []);
+    }
+    groups.get(project).push(session);
+  }
+
+  for (const [project, projectSessions] of groups) {
+    rows.push({ kind: 'project', label: project });
+    for (const session of projectSessions) {
+    rows.push({
+      kind: 'session',
+      session,
+      label: sessionDisplayTitle(session),
+    });
+    }
+  }
+
+  rows.push({ kind: 'spacer' });
+  if (mode === 'all') {
+    rows.push({ kind: 'recent', label: 'recent' });
+  } else {
+    rows.push({ kind: 'more', label: 'more' });
+  }
+  rows.push({ kind: 'exit', label: 'exit' });
+  return rows;
+}
+
+function selectableIndexes(items) {
+  const indexes = [];
+  items.forEach((item, index) => {
+    if (['session', 'more', 'recent', 'exit'].includes(item.kind)) indexes.push(index);
   });
+  return indexes;
+}
+
+function renderSelectableLine(text, selected) {
+  if (!selected) return text;
+  return `${ANSI.inverse}${text}${ANSI.reset}`;
+}
+
+function renderMenu(items, selectedIndex, mode, message = '') {
+  process.stdout.write(ANSI.clear);
+  console.log(`${ANSI.bold}exportcodex${ANSI.reset}`);
+  console.log(mode === 'all' ? 'All unarchived sessions' : `Recent ${RECENT_LIMIT} unarchived sessions`);
+  console.log(`${ANSI.dim}↑/↓ or j/k to move, Enter to export, q to exit${ANSI.reset}\n`);
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const selected = i === selectedIndex;
+    if (item.kind === 'project') {
+      console.log(`· ${ANSI.bold}${item.label}${ANSI.reset}`);
+    } else if (item.kind === 'session') {
+      const line = `    · ${item.label}`;
+      console.log(renderSelectableLine(line, selected));
+    } else if (item.kind === 'spacer') {
+      console.log('');
+    } else {
+      const line = `· ${item.label}`;
+      console.log(renderSelectableLine(line, selected));
+    }
+  }
 
   if (message) console.log(`\n${message}`);
 }
 
+function keyActionFromChunk(chunk) {
+  const s = chunk.toString('utf8');
+  if (s === '\u0003') return 'exit';
+  if (s === 'q') return 'exit';
+  if (s === '\r' || s === '\n') return 'enter';
+  if (s === 'j' || s === '\x1b[B' || s === '\x1bOB') return 'down';
+  if (s === 'k' || s === '\x1b[A' || s === '\x1bOA') return 'up';
+  return '';
+}
+
 function selectMenuItem(items, mode, message = '') {
   return new Promise(resolve => {
-    let selected = 0;
-    renderMenu(items, selected, mode, message);
+    const selectable = selectableIndexes(items);
+    let selectedPointer = 0;
+    let selectedIndex = selectable[selectedPointer] ?? 0;
+    renderMenu(items, selectedIndex, mode, message);
 
-    readline.emitKeypressEvents(process.stdin);
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
 
     function cleanup() {
-      process.stdin.removeListener('keypress', onKeypress);
+      process.stdin.removeListener('data', onData);
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
     }
 
-    function onKeypress(_str, key = {}) {
-      if (key.name === 'up') selected = (selected - 1 + items.length) % items.length;
-      else if (key.name === 'down') selected = (selected + 1) % items.length;
-      else if (key.name === 'return') {
-        cleanup();
-        resolve(items[selected]);
-        return;
-      } else if (key.name === 'q' || (key.ctrl && key.name === 'c')) {
-        cleanup();
-        resolve({ kind: 'exit', label: 'exit' });
-        return;
-      }
-      renderMenu(items, selected, mode, message);
+    function move(delta) {
+      selectedPointer = (selectedPointer + delta + selectable.length) % selectable.length;
+      selectedIndex = selectable[selectedPointer];
+      renderMenu(items, selectedIndex, mode, message);
     }
 
-    process.stdin.on('keypress', onKeypress);
+    function onData(chunk) {
+      const action = keyActionFromChunk(chunk);
+      if (action === 'up') return move(-1);
+      if (action === 'down') return move(1);
+      if (action === 'enter') {
+        cleanup();
+        resolve(items[selectedIndex]);
+        return;
+      }
+      if (action === 'exit') {
+        cleanup();
+        resolve({ kind: 'exit', label: 'exit' });
+      }
+    }
+
+    process.stdin.on('data', onData);
   });
 }
 
@@ -129,10 +219,10 @@ function ask(question, defaultValue = '') {
 }
 
 async function exportSelectedSession(session, state) {
-  process.stdout.write('\x1Bc');
-  console.log(`Selected: ${session.title}`);
-  console.log(`Session:  ${session.id}`);
-  if (session.cwd) console.log(`Workspace: ${session.cwd}`);
+  process.stdout.write(ANSI.clear);
+  console.log(`${ANSI.bold}Export Codex session${ANSI.reset}\n`);
+  console.log(`Project: ${projectTitle(session.cwd)}`);
+  console.log(`Session: ${session.title}`);
   console.log('');
 
   const defaultDir = state.lastOutputDir || path.join(process.cwd(), 'test-exports');
@@ -199,6 +289,10 @@ if (require.main === module) {
 
 module.exports = {
   buildMenuItems,
+  selectableIndexes,
+  keyActionFromChunk,
+  projectTitle,
   trimOneLine,
   uniqueMarkdownPath,
+  sessionDisplayTitle,
 };

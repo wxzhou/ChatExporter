@@ -251,6 +251,7 @@ function parseSessionIndexText(text) {
       byId.set(id, {
         id,
         title,
+        titleSource: 'index',
         updatedAt,
         updatedAtMs: Date.parse(updatedAt) || 0,
         rolloutPath: '',
@@ -273,6 +274,14 @@ function listSessionsFromIndex(options = {}) {
   let sessions = parseSessionIndexText(fs.readFileSync(indexPath, 'utf8'));
   if (Number.isFinite(options.limit)) sessions = sessions.slice(0, Math.max(0, Number(options.limit)));
   return sessions;
+}
+
+function getSessionIndexTitleMap(options = {}) {
+  const map = new Map();
+  for (const session of listSessionsFromIndex(options)) {
+    if (session.id && session.title) map.set(session.id, session.title);
+  }
+  return map;
 }
 
 function listSessionsFromSqlite(options = {}) {
@@ -314,7 +323,14 @@ function listSessionsFromSqlite(options = {}) {
 
 function listCodexSessions(options = {}) {
   const sessions = listSessionsFromSqlite(options);
-  if (sessions.length) return sessions;
+  if (sessions.length) {
+    const titleMap = getSessionIndexTitleMap(options);
+    return sessions.map(session => ({
+      ...session,
+      title: titleMap.get(session.id) || session.title,
+      titleSource: titleMap.has(session.id) ? 'index' : 'sqlite',
+    }));
+  }
   return listSessionsFromIndex(options);
 }
 
@@ -509,6 +525,7 @@ module.exports = {
   readSessionTitleFromIndex,
   parseSessionIndexText,
   listSessionsFromIndex,
+  getSessionIndexTitleMap,
   listSessionsFromSqlite,
   listCodexSessions,
   formatSessionDate,

@@ -111,6 +111,23 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   fs.writeFileSync(path.join(dir, '标题.md'), 'old', 'utf8');
   assert.strictEqual(path.basename(tui.uniqueMarkdownPath(dir, '标题')), '标题 (1).md');
   assert.strictEqual(tui.trimOneLine('a\n  b', 10), 'a b');
+  assert.strictEqual(tui.projectTitle('/Users/zwx/Programming/ChatExporter'), 'ChatExporter');
+  assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '短标题', titleSource: 'sqlite' }), '短标题');
+  assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '这是一个很长很长的问题开头，它不是人工整理的标题而是用户第一句话？', titleSource: 'sqlite' }), '未命名 session (abc12345)');
+  assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '评估正刊故事线', titleSource: 'index' }), '评估正刊故事线');
+  assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[B')), 'down');
+  assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[A')), 'up');
+})();
+
+(function tuiMenuHasProjectRowsAndActions() {
+  const tui = require('../exportcodex');
+  const rows = tui.buildMenuItems('recent');
+  assert(rows.some(row => row.kind === 'project'), 'project rows should be displayed');
+  assert(rows.some(row => row.kind === 'session'), 'session rows should be displayed');
+  assert.deepStrictEqual(rows.slice(-2).map(row => row.kind), ['more', 'exit']);
+  const selectable = tui.selectableIndexes(rows);
+  assert(selectable.length > 0);
+  assert(selectable.every(index => rows[index].kind !== 'project' && rows[index].kind !== 'spacer'));
 })();
 
 console.log('codex-session-exporter regression tests passed');
