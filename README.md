@@ -35,7 +35,7 @@ All exporters format conversations as Obsidian callouts, with user prompts as qu
 
 Codex exports use `Codex` as the assistant label and include Codex session metadata.
 
-## Tampermonkey scripts
+## Install Tampermonkey scripts
 
 Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/), then import or paste one of the `.user.js` files.
 
@@ -46,9 +46,36 @@ Supported sites:
 
 After installation, open a conversation and use the floating export button to download Markdown.
 
-## exportcodex
+## Install exportcodex
 
-Run:
+`exportcodex` is a local terminal tool. It requires:
+
+- Node.js
+- `sqlite3`
+- local Codex data under `~/.codex`
+
+On macOS or Linux, run:
+
+```bash
+./install_exportcodex.sh
+```
+
+The installer checks for `node` and `sqlite3`, installs missing dependencies with Homebrew when available, and symlinks `exportcodex` into a directory on your `PATH`.
+
+If Homebrew is not installed on macOS, either install Homebrew first or allow the script to install it:
+
+```bash
+./install_exportcodex.sh --install-homebrew
+```
+
+You can also choose an install directory:
+
+```bash
+./install_exportcodex.sh --prefix "$HOME/.local/bin"
+```
+
+After installation, run:
+
 
 ```bash
 exportcodex
@@ -75,6 +102,7 @@ node --check codex_session_exporter.js
 node --check exportcodex
 node tests/chatgpt-exporter.test.js
 node tests/codex-session-exporter.test.js
+bash tests/install-exportcodex.test.sh
 ```
 
 ## License
