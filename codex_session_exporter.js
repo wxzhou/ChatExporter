@@ -373,7 +373,9 @@ function listSessionsFromSqlite(options = {}) {
 function listCodexSessions(options = {}) {
   const sessions = listSessionsFromSqlite(options);
   if (sessions.length) {
-    const titleMap = getSessionIndexTitleMap(options);
+    const titleOptions = { ...options };
+    delete titleOptions.limit;
+    const titleMap = getSessionIndexTitleMap(titleOptions);
     return sessions.map(session => ({
       ...session,
       title: titleMap.get(session.id) || session.title,

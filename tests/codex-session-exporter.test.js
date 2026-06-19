@@ -2,6 +2,7 @@
 'use strict';
 
 const assert = require('assert');
+const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -151,6 +152,47 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert(!ids.has(''));
 })();
 
+(function listCodexSessionsUsesFullTitleIndexDespiteRecentLimit() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-session-exporter-'));
+  const sqlitePath = path.join(dir, 'state.sqlite');
+  const indexPath = path.join(dir, 'session_index.jsonl');
+
+  childProcess.execFileSync('sqlite3', [sqlitePath, `
+    create table threads (
+      id text,
+      title text,
+      updated_at integer,
+      updated_at_ms integer,
+      archived integer,
+      rollout_path text,
+      cwd text,
+      source text,
+      thread_source text
+    );
+    insert into threads values
+      ('recent', '这是一个很长的问题开头，不能作为好标题？', 200, 200000, 0, '', '/repo/A', 'vscode', 'user'),
+      ('older', '旧 sqlite 长问题标题？', 100, 100000, 0, '', '/repo/A', 'vscode', 'user');
+  `]);
+
+  fs.writeFileSync(indexPath, [
+    JSON.stringify({ id: 'recent', thread_name: '最近标题', updated_at: '2026-06-19T00:00:00Z' }),
+    JSON.stringify({ id: 'older', thread_name: '人工整理旧标题', updated_at: '2026-06-18T00:00:00Z' }),
+  ].join('\n'), 'utf8');
+
+  const sessions = exporter.listCodexSessions({
+    sqlitePath,
+    sessionIndexPath: indexPath,
+    globalStatePath: false,
+    includeArchived: false,
+    limit: 2,
+  });
+
+  assert.deepStrictEqual(sessions.map(s => `${s.id}:${s.titleSource}:${s.title}`), [
+    'recent:index:最近标题',
+    'older:index:人工整理旧标题',
+  ]);
+})();
+
 (function tuiHelpersAvoidOverwritingExistingMarkdown() {
   const tui = require('../exportcodex');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exportcodex-'));
@@ -159,13 +201,25 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert.strictEqual(tui.trimOneLine('a\n  b', 10), 'a b');
   assert.strictEqual(tui.projectTitle('/Users/zwx/Programming/ChatExporter'), 'ChatExporter');
   assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '短标题', titleSource: 'sqlite' }), '短标题');
-  assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '这是一个很长很长的问题开头，它不是人工整理的标题而是用户第一句话？', titleSource: 'sqlite' }), '未命名 session (abc12345)');
+  assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '这是一个很长很长的问题开头，它不是人工整理的标题而是用户第一句话？', titleSource: 'sqlite' }), '这是一个很长很长的问题开头，它不是人工整理的标题而是用户第一句话？');
   assert.strictEqual(tui.sessionDisplayTitle({ id: 'abc123456', title: '评估正刊故事线', titleSource: 'index' }), '评估正刊故事线');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[B')), 'down');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[A')), 'up');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[<65;10;10M')), 'down');
   assert.strictEqual(tui.keyActionFromChunk(Buffer.from('\x1b[<64;10;10M')), 'up');
   assert.deepStrictEqual(tui.keyActionsFromChunk(Buffer.from('\x1b[B\x1b[B')), ['down', 'down']);
+})();
+
+(function tuiStylesProjectsDimAndSessionsBold() {
+  const tui = require('../exportcodex');
+  const projectLine = tui.rowText({ kind: 'project', label: 'Project' }, 80);
+  const sessionLine = tui.rowText({ kind: 'session', label: 'Session', topLevel: false }, 80);
+  const topLevelLine = tui.rowText({ kind: 'session', label: 'Top', topLevel: true }, 80);
+
+  assert(projectLine.includes('\x1b[2mProject\x1b[0m'));
+  assert(!projectLine.includes('\x1b[1mProject'));
+  assert(sessionLine.includes('\x1b[1mSession\x1b[0m'));
+  assert(topLevelLine.includes('\x1b[1mTop\x1b[0m'));
 })();
 
 (function tuiMenuKeepsProjectlessSessionsTopLevelAndFiltersRows() {

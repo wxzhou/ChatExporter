@@ -51,20 +51,7 @@ function projectTitle(cwd) {
 function sessionDisplayTitle(session) {
   const title = String(session?.title || '').trim();
   if (!title) return `未命名 session (${String(session?.id || '').slice(0, 8)})`;
-  if (session.titleSource === 'index') return trimOneLine(title, 56);
-
-  // SQLite's thread title is often just the first user prompt before Codex has
-  // a human-readable thread name. Keep the picker readable by not dumping those
-  // prompts into the menu.
-  const looksLikePrompt =
-    title.length > 42 ||
-    title.includes('\n') ||
-    title.includes('/Users/') ||
-    /[。？?；;]/.test(title);
-
-  return looksLikePrompt
-    ? `未命名 session (${String(session?.id || '').slice(0, 8)})`
-    : trimOneLine(title, 56);
+  return trimOneLine(title, 56);
 }
 
 function getSessionFile(session) {
@@ -194,13 +181,13 @@ function computeViewport(items, selectedIndex, scrollTop = 0, terminalRows = ter
 
 function rowText(item, columns = terminalSize().columns) {
   if (item.kind === 'project') {
-    return `· ${ANSI.bold}${trimOneLine(item.label, Math.max(10, columns - 4))}${ANSI.reset}`;
+    return `· ${ANSI.dim}${trimOneLine(item.label, Math.max(10, columns - 4))}${ANSI.reset}`;
   }
   if (item.kind === 'session') {
     if (item.topLevel) {
-      return `· ${trimOneLine(item.label, Math.max(10, columns - 4))}`;
+      return `· ${ANSI.bold}${trimOneLine(item.label, Math.max(10, columns - 4))}${ANSI.reset}`;
     }
-    return `    · ${trimOneLine(item.label, Math.max(10, columns - 8))}`;
+    return `    · ${ANSI.bold}${trimOneLine(item.label, Math.max(10, columns - 8))}${ANSI.reset}`;
   }
   if (item.kind === 'spacer') return '';
   return `· ${trimOneLine(item.label, Math.max(10, columns - 4))}`;
@@ -446,6 +433,7 @@ module.exports = {
   computeViewport,
   projectTitle,
   buildMenuItemsFromSessions,
+  rowText,
   trimOneLine,
   uniqueMarkdownPath,
   sessionDisplayTitle,
