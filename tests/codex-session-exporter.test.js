@@ -152,6 +152,20 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert(!ids.has(''));
 })();
 
+(function parsesSidebarStateFromGlobalState() {
+  const state = exporter.parseCodexGlobalState(JSON.stringify({
+    'projectless-thread-ids': ['solo'],
+    'pinned-thread-ids': ['pinned-solo'],
+    'pinned-project-ids': ['/repo/Pinned'],
+    'project-order': ['/repo/Regular', '/repo/Pinned'],
+  }));
+
+  assert(state.projectlessThreadIds.has('solo'));
+  assert.deepStrictEqual(state.pinnedThreadIds, ['pinned-solo']);
+  assert.deepStrictEqual(state.pinnedProjectIds, ['/repo/Pinned']);
+  assert.deepStrictEqual(state.projectOrder, ['/repo/Regular', '/repo/Pinned']);
+})();
+
 (function listCodexSessionsUsesFullTitleIndexDespiteRecentLimit() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-session-exporter-'));
   const sqlitePath = path.join(dir, 'state.sqlite');
@@ -246,6 +260,34 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   const viewport = tui.computeViewport(rows, selectable[selectable.length - 1], 0, 12, '');
   assert(viewport.scrollTop > 0, 'viewport should scroll down to reveal selected bottom action');
   assert(viewport.showBottomEllipsis === false, 'selected final item should not have hidden rows below');
+})();
+
+(function moreMenuMatchesSidebarProjectGroupingOrder() {
+  const tui = require('../exportcodex');
+  const sessions = [
+    { id: 'solo-new', title: '非项目新', titleSource: 'index', cwd: '/generated/new', isProjectless: true, updatedAtMs: 900 },
+    { id: 'regular-new', title: '普通项目新', titleSource: 'index', cwd: '/repo/Regular', isProjectless: false, updatedAtMs: 800 },
+    { id: 'pinned-project-session', title: '置顶项目会话', titleSource: 'index', cwd: '/repo/Pinned', isProjectless: false, updatedAtMs: 100 },
+    { id: 'regular-old', title: '普通项目旧', titleSource: 'index', cwd: '/repo/Regular', isProjectless: false, updatedAtMs: 50 },
+    { id: 'pinned-solo', title: '置顶非项目', titleSource: 'index', cwd: '/generated/pinned', isProjectless: true, updatedAtMs: 10 },
+  ];
+
+  const rows = tui.buildMenuItemsFromSessions('all', sessions, {
+    pinnedProjectIds: ['/repo/Pinned'],
+    pinnedThreadIds: ['pinned-solo'],
+    projectOrder: ['/repo/Regular', '/repo/Pinned'],
+  });
+
+  assert.deepStrictEqual(rows.slice(0, 8).map(row => `${row.kind}:${row.label}`), [
+    'project:Pinned',
+    'session:置顶项目会话',
+    'session:置顶非项目',
+    'project:Regular',
+    'session:普通项目新',
+    'session:普通项目旧',
+    'session:非项目新',
+    'spacer:undefined',
+  ]);
 })();
 
 console.log('codex-session-exporter regression tests passed');

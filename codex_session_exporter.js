@@ -285,26 +285,42 @@ function getSessionIndexTitleMap(options = {}) {
   return map;
 }
 
-function parseProjectlessThreadIds(text) {
+function parseCodexGlobalState(text) {
   let state;
   try {
     state = JSON.parse(String(text || '{}'));
   } catch (_) {
-    return new Set();
+    state = {};
   }
 
-  const ids = Array.isArray(state['projectless-thread-ids'])
-    ? state['projectless-thread-ids']
-    : [];
-  return new Set(ids.map(id => String(id || '').trim()).filter(Boolean));
+  const stringArray = key => (
+    Array.isArray(state[key])
+      ? state[key].map(item => String(item || '').trim()).filter(Boolean)
+      : []
+  );
+
+  return {
+    projectlessThreadIds: new Set(stringArray('projectless-thread-ids')),
+    pinnedThreadIds: stringArray('pinned-thread-ids'),
+    pinnedProjectIds: stringArray('pinned-project-ids'),
+    projectOrder: stringArray('project-order'),
+  };
 }
 
-function loadProjectlessThreadIds(options = {}) {
+function parseProjectlessThreadIds(text) {
+  return parseCodexGlobalState(text).projectlessThreadIds;
+}
+
+function loadCodexGlobalState(options = {}) {
   const globalStatePath = options.globalStatePath === false
     ? ''
     : (options.globalStatePath || DEFAULT_GLOBAL_STATE_PATH);
-  if (!globalStatePath || !fs.existsSync(globalStatePath)) return new Set();
-  return parseProjectlessThreadIds(fs.readFileSync(globalStatePath, 'utf8'));
+  if (!globalStatePath || !fs.existsSync(globalStatePath)) return parseCodexGlobalState('{}');
+  return parseCodexGlobalState(fs.readFileSync(globalStatePath, 'utf8'));
+}
+
+function loadProjectlessThreadIds(options = {}) {
+  return loadCodexGlobalState(options).projectlessThreadIds;
 }
 
 function isSidebarSessionRow(row, options = {}) {
@@ -350,7 +366,8 @@ function listSessionsFromSqlite(options = {}) {
     return [];
   }
 
-  const projectlessIds = loadProjectlessThreadIds(options);
+  const globalState = loadCodexGlobalState(options);
+  const projectlessIds = globalState.projectlessThreadIds;
 
   return rows.filter(row => isSidebarSessionRow(row, { includeArchived })).map(row => ({
     id: String(row.id || ''),
@@ -367,6 +384,7 @@ function listSessionsFromSqlite(options = {}) {
     source: String(row.source || ''),
     threadSource: String(row.thread_source || ''),
     isProjectless: projectlessIds.has(String(row.id || '')),
+    isPinnedThread: globalState.pinnedThreadIds.includes(String(row.id || '')),
   })).filter(row => row.id);
 }
 
@@ -576,6 +594,8 @@ module.exports = {
   parseCodexJsonlText,
   readSessionTitleFromIndex,
   parseSessionIndexText,
+  parseCodexGlobalState,
+  loadCodexGlobalState,
   parseProjectlessThreadIds,
   loadProjectlessThreadIds,
   isSidebarSessionRow,

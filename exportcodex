@@ -79,10 +79,99 @@ function rawSessionsForMode(mode) {
 }
 
 function buildMenuItems(mode) {
-  return buildMenuItemsFromSessions(mode, rawSessionsForMode(mode));
+  return buildMenuItemsFromSessions(mode, rawSessionsForMode(mode), exporter.loadCodexGlobalState());
 }
 
-function buildMenuItemsFromSessions(mode, sessions) {
+function compareByRecent(a, b) {
+  const diff = Number(b?.updatedAtMs || 0) - Number(a?.updatedAtMs || 0);
+  if (diff) return diff;
+  return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''));
+}
+
+function projectRows(project, sessions) {
+  const rows = [{ kind: 'project', label: projectTitle(project) }];
+  for (const session of sessions.slice().sort(compareByRecent)) {
+    rows.push({
+      kind: 'session',
+      session,
+      label: sessionDisplayTitle(session),
+      topLevel: false,
+    });
+  }
+  return rows;
+}
+
+function sidebarOrderedRows(sessions, sidebarState = {}) {
+  const rows = [];
+  const pinnedThreadIds = new Set([
+    ...(sidebarState.pinnedThreadIds || []),
+    ...sessions.filter(session => session.isPinnedThread).map(session => session.id),
+  ].map(String));
+  const pinnedProjectIds = (sidebarState.pinnedProjectIds || []).map(String);
+  const projectOrder = (sidebarState.projectOrder || []).map(String);
+  const groups = new Map();
+  const pinnedSessions = [];
+  const projectlessSessions = [];
+
+  for (const session of sessions) {
+    if (pinnedThreadIds.has(String(session.id))) {
+      pinnedSessions.push(session);
+      continue;
+    }
+    if (session.isProjectless) {
+      projectlessSessions.push(session);
+      continue;
+    }
+
+    const project = String(session.cwd || '');
+    if (!groups.has(project)) groups.set(project, []);
+    groups.get(project).push(session);
+  }
+
+  const emittedProjects = new Set();
+  function emitProject(project) {
+    if (!groups.has(project) || emittedProjects.has(project)) return;
+    rows.push(...projectRows(project, groups.get(project)));
+    emittedProjects.add(project);
+  }
+
+  for (const project of pinnedProjectIds) emitProject(project);
+  for (const session of pinnedSessions.sort(compareByRecent)) {
+    rows.push({
+      kind: 'session',
+      session,
+      label: sessionDisplayTitle(session),
+      topLevel: true,
+    });
+  }
+
+  for (const project of projectOrder) {
+    if (!pinnedProjectIds.includes(project)) emitProject(project);
+  }
+
+  const remainingProjects = Array.from(groups.keys())
+    .filter(project => !emittedProjects.has(project))
+    .sort((a, b) => {
+      const latestA = Math.max(...groups.get(a).map(session => Number(session.updatedAtMs || 0)));
+      const latestB = Math.max(...groups.get(b).map(session => Number(session.updatedAtMs || 0)));
+      if (latestB !== latestA) return latestB - latestA;
+      return projectTitle(a).localeCompare(projectTitle(b));
+    });
+  for (const project of remainingProjects) emitProject(project);
+
+  for (const session of projectlessSessions.sort(compareByRecent)) {
+    rows.push({
+      kind: 'session',
+      session,
+      label: sessionDisplayTitle(session),
+      topLevel: true,
+    });
+  }
+
+  return rows;
+}
+
+function chronologicalRows(sessions) {
   const rows = [];
   let previousProject = '';
 
@@ -111,6 +200,14 @@ function buildMenuItemsFromSessions(mode, sessions) {
       topLevel: false,
     });
   }
+
+  return rows;
+}
+
+function buildMenuItemsFromSessions(mode, sessions, sidebarState = {}) {
+  const rows = mode === 'all'
+    ? sidebarOrderedRows(sessions, sidebarState)
+    : chronologicalRows(sessions);
 
   rows.push({ kind: 'spacer' });
   if (mode === 'all') {
@@ -433,6 +530,8 @@ module.exports = {
   computeViewport,
   projectTitle,
   buildMenuItemsFromSessions,
+  sidebarOrderedRows,
+  chronologicalRows,
   rowText,
   trimOneLine,
   uniqueMarkdownPath,
