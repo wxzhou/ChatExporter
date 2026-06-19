@@ -10,6 +10,7 @@ const DEFAULT_SESSIONS_ROOT = path.join(os.homedir(), '.codex', 'sessions');
 const DEFAULT_SESSION_INDEX_PATH = path.join(os.homedir(), '.codex', 'session_index.jsonl');
 const DEFAULT_SQLITE_STATE_PATH = path.join(os.homedir(), '.codex', 'state_5.sqlite');
 const FALLBACK_SQLITE_STATE_PATH = path.join(os.homedir(), '.codex', 'sqlite', 'state_5.sqlite');
+const DEFAULT_GLOBAL_STATE_PATH = path.join(os.homedir(), '.codex', '.codex-global-state.json');
 const DEFAULT_TITLE = 'Codex Session';
 
 function normalizeText(text) {
@@ -284,6 +285,44 @@ function getSessionIndexTitleMap(options = {}) {
   return map;
 }
 
+function parseProjectlessThreadIds(text) {
+  let state;
+  try {
+    state = JSON.parse(String(text || '{}'));
+  } catch (_) {
+    return new Set();
+  }
+
+  const ids = Array.isArray(state['projectless-thread-ids'])
+    ? state['projectless-thread-ids']
+    : [];
+  return new Set(ids.map(id => String(id || '').trim()).filter(Boolean));
+}
+
+function loadProjectlessThreadIds(options = {}) {
+  const globalStatePath = options.globalStatePath === false
+    ? ''
+    : (options.globalStatePath || DEFAULT_GLOBAL_STATE_PATH);
+  if (!globalStatePath || !fs.existsSync(globalStatePath)) return new Set();
+  return parseProjectlessThreadIds(fs.readFileSync(globalStatePath, 'utf8'));
+}
+
+function isSidebarSessionRow(row, options = {}) {
+  if (!row || !row.id) return false;
+  if (!options.includeArchived && Number(row.archived || 0) !== 0) return false;
+
+  const source = String(row.source || '').trim();
+  const threadSource = String(row.thread_source || row.threadSource || '').trim();
+
+  // Codex Desktop's visible sidebar user sessions are stored as vscode rows.
+  // Subagents/guardians, automations, and exec probes also appear in sqlite,
+  // but they are implementation artifacts rather than user-selectable threads.
+  if (source !== 'vscode') return false;
+  if (threadSource && threadSource !== 'user') return false;
+
+  return true;
+}
+
 function listSessionsFromSqlite(options = {}) {
   const sqlitePath = options.sqlitePath ||
     (fs.existsSync(DEFAULT_SQLITE_STATE_PATH) ? DEFAULT_SQLITE_STATE_PATH : FALLBACK_SQLITE_STATE_PATH);
@@ -291,9 +330,14 @@ function listSessionsFromSqlite(options = {}) {
 
   const includeArchived = Boolean(options.includeArchived);
   const limit = Number.isFinite(options.limit) ? Math.max(0, Number(options.limit)) : null;
-  const where = includeArchived ? '' : 'where archived = 0';
+  const filters = [
+    "source = 'vscode'",
+    "(thread_source is null or thread_source = '' or thread_source = 'user')",
+  ];
+  if (!includeArchived) filters.push('archived = 0');
+  const where = `where ${filters.join(' and ')}`;
   const limitClause = limit == null ? '' : ` limit ${limit}`;
-  const sql = `select id, title, updated_at, updated_at_ms, archived, rollout_path, cwd from threads ${where} order by updated_at desc, id desc${limitClause};`;
+  const sql = `select id, title, updated_at, updated_at_ms, archived, rollout_path, cwd, source, thread_source from threads ${where} order by updated_at desc, id desc${limitClause};`;
 
   let rows;
   try {
@@ -306,7 +350,9 @@ function listSessionsFromSqlite(options = {}) {
     return [];
   }
 
-  return rows.map(row => ({
+  const projectlessIds = loadProjectlessThreadIds(options);
+
+  return rows.filter(row => isSidebarSessionRow(row, { includeArchived })).map(row => ({
     id: String(row.id || ''),
     title: normalizeText(row.title || '') || String(row.id || DEFAULT_TITLE),
     updatedAt: row.updated_at_ms
@@ -318,6 +364,9 @@ function listSessionsFromSqlite(options = {}) {
     archived: Boolean(row.archived),
     rolloutPath: String(row.rollout_path || ''),
     cwd: String(row.cwd || ''),
+    source: String(row.source || ''),
+    threadSource: String(row.thread_source || ''),
+    isProjectless: projectlessIds.has(String(row.id || '')),
   })).filter(row => row.id);
 }
 
@@ -515,6 +564,7 @@ module.exports = {
   DEFAULT_SESSION_INDEX_PATH,
   DEFAULT_SQLITE_STATE_PATH,
   FALLBACK_SQLITE_STATE_PATH,
+  DEFAULT_GLOBAL_STATE_PATH,
   normalizeText,
   sanitizeFilename,
   extractTextDeep,
@@ -524,6 +574,9 @@ module.exports = {
   parseCodexJsonlText,
   readSessionTitleFromIndex,
   parseSessionIndexText,
+  parseProjectlessThreadIds,
+  loadProjectlessThreadIds,
+  isSidebarSessionRow,
   listSessionsFromIndex,
   getSessionIndexTitleMap,
   listSessionsFromSqlite,

@@ -105,6 +105,52 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert.deepStrictEqual(sessions.map(s => `${s.id}:${s.title}`), ['a:new title', 'b:second']);
 })();
 
+(function filtersSqliteRowsToSidebarUserSessions() {
+  assert.strictEqual(exporter.isSidebarSessionRow({
+    id: 'real-user',
+    source: 'vscode',
+    thread_source: 'user',
+    archived: 0,
+  }, { includeArchived: false }), true);
+
+  assert.strictEqual(exporter.isSidebarSessionRow({
+    id: 'real-empty-source',
+    source: 'vscode',
+    thread_source: '',
+    archived: 0,
+  }, { includeArchived: false }), true);
+
+  assert.strictEqual(exporter.isSidebarSessionRow({
+    id: 'archived',
+    source: 'vscode',
+    thread_source: 'user',
+    archived: 1,
+  }, { includeArchived: false }), false);
+
+  assert.strictEqual(exporter.isSidebarSessionRow({
+    id: 'guardian',
+    source: '{"subagent":{"other":"guardian"}}',
+    thread_source: 'subagent',
+    archived: 0,
+  }, { includeArchived: false }), false);
+
+  assert.strictEqual(exporter.isSidebarSessionRow({
+    id: 'exec-probe',
+    source: 'exec',
+    thread_source: '',
+    archived: 0,
+  }, { includeArchived: false }), false);
+})();
+
+(function readsProjectlessThreadIdsFromGlobalState() {
+  const ids = exporter.parseProjectlessThreadIds(JSON.stringify({
+    'projectless-thread-ids': ['top-level', 123, '', null],
+  }));
+  assert(ids.has('top-level'));
+  assert(ids.has('123'));
+  assert(!ids.has(''));
+})();
+
 (function tuiHelpersAvoidOverwritingExistingMarkdown() {
   const tui = require('../exportcodex');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exportcodex-'));
@@ -122,11 +168,23 @@ function line(type, payload, timestamp = '2026-06-19T00:00:00.000Z') {
   assert.deepStrictEqual(tui.keyActionsFromChunk(Buffer.from('\x1b[B\x1b[B')), ['down', 'down']);
 })();
 
-(function tuiMenuHasProjectRowsAndActions() {
+(function tuiMenuKeepsProjectlessSessionsTopLevelAndFiltersRows() {
   const tui = require('../exportcodex');
-  const rows = tui.buildMenuItems('recent');
-  assert(rows.some(row => row.kind === 'project'), 'project rows should be displayed');
-  assert(rows.some(row => row.kind === 'session'), 'session rows should be displayed');
+  const rows = tui.buildMenuItemsFromSessions('recent', [
+    { id: 'p1', title: '项目会话 1', titleSource: 'index', cwd: '/repo/A', isProjectless: false },
+    { id: 'solo', title: '非项目会话', titleSource: 'index', cwd: '/Users/zwx/Documents/Codex/2026-06-18/generated', isProjectless: true },
+    { id: 'p2', title: '项目会话 2', titleSource: 'index', cwd: '/repo/A', isProjectless: false },
+  ]);
+
+  assert.deepStrictEqual(rows.slice(0, 5).map(row => `${row.kind}:${row.label}`), [
+    'project:A',
+    'session:项目会话 1',
+    'session:非项目会话',
+    'project:A',
+    'session:项目会话 2',
+  ]);
+  assert.strictEqual(rows[1].topLevel, false);
+  assert.strictEqual(rows[2].topLevel, true);
   assert.deepStrictEqual(rows.slice(-2).map(row => row.kind), ['more', 'exit']);
   const selectable = tui.selectableIndexes(rows);
   assert(selectable.length > 0);

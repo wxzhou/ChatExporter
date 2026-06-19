@@ -92,27 +92,37 @@ function rawSessionsForMode(mode) {
 }
 
 function buildMenuItems(mode) {
-  const sessions = rawSessionsForMode(mode);
+  return buildMenuItemsFromSessions(mode, rawSessionsForMode(mode));
+}
+
+function buildMenuItemsFromSessions(mode, sessions) {
   const rows = [];
-  const groups = new Map();
+  let previousProject = '';
 
   for (const session of sessions) {
-    const project = projectTitle(session.cwd);
-    if (!groups.has(project)) {
-      groups.set(project, []);
+    if (session.isProjectless) {
+      rows.push({
+        kind: 'session',
+        session,
+        label: sessionDisplayTitle(session),
+        topLevel: true,
+      });
+      previousProject = '';
+      continue;
     }
-    groups.get(project).push(session);
-  }
 
-  for (const [project, projectSessions] of groups) {
-    rows.push({ kind: 'project', label: project });
-    for (const session of projectSessions) {
+    const project = projectTitle(session.cwd);
+    if (project !== previousProject) {
+      rows.push({ kind: 'project', label: project });
+      previousProject = project;
+    }
+
     rows.push({
       kind: 'session',
       session,
       label: sessionDisplayTitle(session),
+      topLevel: false,
     });
-    }
   }
 
   rows.push({ kind: 'spacer' });
@@ -187,6 +197,9 @@ function rowText(item, columns = terminalSize().columns) {
     return `· ${ANSI.bold}${trimOneLine(item.label, Math.max(10, columns - 4))}${ANSI.reset}`;
   }
   if (item.kind === 'session') {
+    if (item.topLevel) {
+      return `· ${trimOneLine(item.label, Math.max(10, columns - 4))}`;
+    }
     return `    · ${trimOneLine(item.label, Math.max(10, columns - 8))}`;
   }
   if (item.kind === 'spacer') return '';
@@ -274,6 +287,7 @@ function selectMenuItem(items, mode, message = '') {
 
     function cleanup() {
       process.stdin.removeListener('data', onData);
+      process.stdout.removeListener('resize', onResize);
       if (process.stdout.isTTY) process.stdout.write(ANSI.disableMouse);
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
@@ -323,7 +337,12 @@ function selectMenuItem(items, mode, message = '') {
       if (dirty) scrollTop = renderMenu(items, selectedIndex, mode, message, scrollTop);
     }
 
+    function onResize() {
+      scrollTop = renderMenu(items, selectedIndex, mode, message, scrollTop);
+    }
+
     process.stdin.on('data', onData);
+    process.stdout.on('resize', onResize);
   });
 }
 
@@ -426,6 +445,7 @@ module.exports = {
   keyActionsFromChunk,
   computeViewport,
   projectTitle,
+  buildMenuItemsFromSessions,
   trimOneLine,
   uniqueMarkdownPath,
   sessionDisplayTitle,
